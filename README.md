@@ -76,3 +76,4 @@ cargo build --release -p vpkedit-core -p vpkedit-cli -p vpkedit-gui
 ```
 
 Compiled binaries are output to `target/release/`.
+
