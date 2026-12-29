@@ -1127,86 +1127,30 @@ pub fn generate_normal_map_rgba8888(
     alpha_result: NormalAlphaResult,
     scale: f32,
 ) -> Vec<u8> {
-    let wi = w.max(1) as isize;
-    let hi = h.max(1) as isize;
-    let mut heights = vec![0.0f32; (wi * hi) as usize];
-    for y in 0..hi {
-        for x in 0..wi {
-            let i = ((y * wi + x) * 4) as usize;
-            let r = rgba[i] as f32 / 255.0;
-            let g = rgba[i + 1] as f32 / 255.0;
-            let b = rgba[i + 2] as f32 / 255.0;
-            let a = rgba[i + 3] as f32 / 255.0;
-            heights[(y * wi + x) as usize] = match height_method {
-                HeightConversionMethod::Alpha => a,
-                HeightConversionMethod::AverageRgb => (r + g + b) / 3.0,
-                HeightConversionMethod::BiasedRgb => 0.299 * r + 0.587 * g + 0.114 * b,
-                HeightConversionMethod::Red => r,
-                HeightConversionMethod::Green => g,
-                HeightConversionMethod::Blue => b,
-                HeightConversionMethod::MaxRgb => r.max(g).max(b),
-                HeightConversionMethod::Colorspace => (r * 0.2126 + g * 0.7152 + b * 0.0722).powf(2.2),
-            };
-        }
-    }
-
-    let sample_h = |x: isize, y: isize| -> f32 {
-        let wx = x.rem_euclid(wi);
-        let wy = y.rem_euclid(hi);
-        heights[(wy * wi + wx) as usize]
-    };
-
-    let radius = match kernel {
-        KernelFilter::Filter4x | KernelFilter::Filter3x3 => 1isize,
+    let kernel_id = match kernel {
+        KernelFilter::Filter4x => 0,
+        KernelFilter::Filter3x3 => 1,
         KernelFilter::Filter5x5 => 2,
         KernelFilter::Filter7x7 => 3,
         KernelFilter::Filter9x9 => 4,
     };
-
-    let mut out = vec![0u8; rgba.len()];
-    for y in 0..hi {
-        for x in 0..wi {
-            let (dx, dy) = if kernel == KernelFilter::Filter4x {
-                let ddx = (sample_h(x + 1, y) - sample_h(x - 1, y)) * 0.5;
-                let ddy = (sample_h(x, y + 1) - sample_h(x, y - 1)) * 0.5;
-                (ddx, ddy)
-            } else {
-                let mut sx = 0.0f32;
-                let mut sy = 0.0f32;
-                let mut norm = 0.0f32;
-                for ky in -radius..=radius {
-                    for kx in -radius..=radius {
-                        if kx == 0 && ky == 0 {
-                            continue;
-                        }
-                        let dist2 = (kx * kx + ky * ky) as f32;
-                        let hv = sample_h(x + kx, y + ky);
-                        sx += (kx as f32 / dist2) * hv;
-                        sy += (ky as f32 / dist2) * hv;
-                        norm += kx.abs() as f32 / dist2;
-                    }
-                }
-                let inv = if norm > 0.0 { 1.0 / norm } else { 1.0 };
-                (sx * inv, sy * inv)
-            };
-
-            let nx = -dx * scale;
-            let ny = -dy * scale;
-            let nz = 1.0f32;
-            let len = (nx * nx + ny * ny + nz * nz).sqrt().max(1e-6);
-            let idx = ((y * wi + x) * 4) as usize;
-            out[idx] = (((nx / len) * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
-            out[idx + 1] = (((ny / len) * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
-            out[idx + 2] = (((nz / len) * 0.5 + 0.5) * 255.0).round().clamp(0.0, 255.0) as u8;
-            out[idx + 3] = match alpha_result {
-                NormalAlphaResult::NoChange => rgba[idx + 3],
-                NormalAlphaResult::Height => (sample_h(x, y) * 255.0).round().clamp(0.0, 255.0) as u8,
-                NormalAlphaResult::Black => 0,
-                NormalAlphaResult::White => 255,
-            };
-        }
-    }
-    out
+    let height_id = match height_method {
+        HeightConversionMethod::AverageRgb => 0,
+        HeightConversionMethod::BiasedRgb => 1,
+        HeightConversionMethod::Alpha => 2,
+        HeightConversionMethod::Red => 3,
+        HeightConversionMethod::Green => 4,
+        HeightConversionMethod::Blue => 5,
+        HeightConversionMethod::MaxRgb => 6,
+        HeightConversionMethod::Colorspace => 7,
+    };
+    let alpha_id = match alpha_result {
+        NormalAlphaResult::NoChange => 0,
+        NormalAlphaResult::Height => 1,
+        NormalAlphaResult::Black => 2,
+        NormalAlphaResult::White => 3,
+    };
+    crate::cpp_bridge::vtf_generate_normal_map(rgba, w.max(1), h.max(1), kernel_id, height_id, alpha_id, scale)
 }
 
 pub fn resize_rgba8888(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32, filter: MipmapFilter) -> Vec<u8> {
@@ -1217,72 +1161,17 @@ pub fn resize_rgba8888_srgb(src: &[u8], sw: u32, sh: u32, dw: u32, dh: u32, filt
     resize_impl(src, sw, sh, dw, dh, filter, true)
 }
 
-fn filter_weight(x: f32, filter: MipmapFilter) -> (f32, f32) {
-    let ax = x.abs();
+fn mip_filter_id(filter: MipmapFilter) -> u32 {
     match filter {
-        MipmapFilter::Point => (0.5, if ax < 0.5 { 1.0 } else { 0.0 }),
-        MipmapFilter::Box => (0.5, if ax <= 0.5 { 1.0 } else { 0.0 }),
-        MipmapFilter::Triangle => (1.0, (1.0 - ax).max(0.0)),
-        MipmapFilter::Quadratic => {
-            let w = if ax <= 0.5 {
-                0.75 - ax * ax
-            } else if ax <= 1.5 {
-                0.5 * (1.5 - ax).powi(2)
-            } else {
-                0.0
-            };
-            (1.5, w)
-        }
-        MipmapFilter::Cubic => {
-            let w = if ax < 1.0 {
-                (2.0 / 3.0) - ax * ax + 0.5 * ax * ax * ax
-            } else if ax < 2.0 {
-                (1.0 / 6.0) * (2.0 - ax).powi(3)
-            } else {
-                0.0
-            };
-            (2.0, w)
-        }
-        MipmapFilter::CatmullRom => {
-            let w = if ax < 1.0 {
-                1.5 * ax * ax * ax - 2.5 * ax * ax + 1.0
-            } else if ax < 2.0 {
-                -0.5 * ax * ax * ax + 2.5 * ax * ax - 4.0 * ax + 2.0
-            } else {
-                0.0
-            };
-            (2.0, w)
-        }
-        MipmapFilter::Mitchell => {
-            let (b, c) = (1.0 / 3.0, 1.0 / 3.0);
-            let w = if ax < 1.0 {
-                ((12.0 - 9.0 * b - 6.0 * c) * ax.powi(3)
-                    + (-18.0 + 12.0 * b + 6.0 * c) * ax.powi(2)
-                    + (6.0 - 2.0 * b))
-                    / 6.0
-            } else if ax < 2.0 {
-                ((-b - 6.0 * c) * ax.powi(3)
-                    + (6.0 * b + 30.0 * c) * ax.powi(2)
-                    + (-12.0 * b - 48.0 * c) * ax
-                    + (8.0 * b + 24.0 * c))
-                    / 6.0
-            } else {
-                0.0
-            };
-            (2.0, w)
-        }
-        MipmapFilter::Gaussian => (2.0, if ax < 2.0 { (-2.0 * ax * ax).exp() } else { 0.0 }),
-        MipmapFilter::Kaiser => {
-            let w = if ax == 0.0 {
-                1.0
-            } else if ax < 3.0 {
-                let pi_x = std::f32::consts::PI * ax;
-                (pi_x.sin() / pi_x) * (1.0 - (ax / 3.0).powi(2)).max(0.0).sqrt()
-            } else {
-                0.0
-            };
-            (3.0, w)
-        }
+        MipmapFilter::Point => 0,
+        MipmapFilter::Box => 1,
+        MipmapFilter::Triangle => 2,
+        MipmapFilter::Quadratic => 3,
+        MipmapFilter::Cubic => 4,
+        MipmapFilter::CatmullRom => 5,
+        MipmapFilter::Mitchell => 6,
+        MipmapFilter::Gaussian => 7,
+        MipmapFilter::Kaiser => 8,
     }
 }
 
@@ -1295,239 +1184,35 @@ fn resize_impl(
     filter: MipmapFilter,
     srgb: bool,
 ) -> Vec<u8> {
-    let sw = sw.max(1) as usize;
-    let sh = sh.max(1) as usize;
-    let dw = dw.max(1) as usize;
-    let dh = dh.max(1) as usize;
-
-    let mut fsrc = vec![0.0f32; sw * sh * 4];
-    for i in 0..(sw * sh) {
-        for c in 0..4 {
-            let v = src.get(i * 4 + c).copied().unwrap_or(255) as f32 / 255.0;
-            fsrc[i * 4 + c] = if srgb && c < 3 { v.powf(2.2) } else { v };
-        }
-    }
-
-    if filter == MipmapFilter::Point {
-        let mut out = vec![0u8; dw * dh * 4];
-        for dy in 0..dh {
-            let sy = (dy * sh / dh).min(sh - 1);
-            for dx in 0..dw {
-                let sx = (dx * sw / dw).min(sw - 1);
-                let si = (sy * sw + sx) * 4;
-                let di = (dy * dw + dx) * 4;
-                out[di..di + 4].copy_from_slice(&src[si..si + 4]);
-            }
-        }
-        return out;
-    }
-
-    let (support, _) = filter_weight(0.0, filter);
-    // Horizontal pass -> temp buffer [dw x sh]
-    let mut temp = vec![0.0f32; dw * sh * 4];
-    let x_scale = sw as f32 / dw as f32;
-    let x_rad = support * x_scale.max(1.0);
-    for dx in 0..dw {
-        let cx = (dx as f32 + 0.5) * x_scale - 0.5;
-        let x0 = (cx - x_rad).floor() as isize;
-        let x1 = (cx + x_rad).ceil() as isize;
-        for sy in 0..sh {
-            let mut acc = [0.0f32; 4];
-            let mut wsum = 0.0f32;
-            for sx in x0..=x1 {
-                let dist = (sx as f32 - cx) / x_scale.max(1.0);
-                let (_, w) = filter_weight(dist, filter);
-                if w == 0.0 {
-                    continue;
-                }
-                let csx = sx.clamp(0, sw as isize - 1) as usize;
-                let si = (sy * sw + csx) * 4;
-                for c in 0..4 {
-                    acc[c] += fsrc[si + c] * w;
-                }
-                wsum += w;
-            }
-            let ti = (sy * dw + dx) * 4;
-            let inv = if wsum.abs() > 1e-6 { 1.0 / wsum } else { 1.0 };
-            for c in 0..4 {
-                temp[ti + c] = acc[c] * inv;
-            }
-        }
-    }
-
-    // Vertical pass -> out [dw x dh]
-    let mut out = vec![0u8; dw * dh * 4];
-    let y_scale = sh as f32 / dh as f32;
-    let y_rad = support * y_scale.max(1.0);
-    for dy in 0..dh {
-        let cy = (dy as f32 + 0.5) * y_scale - 0.5;
-        let y0 = (cy - y_rad).floor() as isize;
-        let y1 = (cy + y_rad).ceil() as isize;
-        for dx in 0..dw {
-            let mut acc = [0.0f32; 4];
-            let mut wsum = 0.0f32;
-            for sy in y0..=y1 {
-                let dist = (sy as f32 - cy) / y_scale.max(1.0);
-                let (_, w) = filter_weight(dist, filter);
-                if w == 0.0 {
-                    continue;
-                }
-                let csy = sy.clamp(0, sh as isize - 1) as usize;
-                let ti = (csy * dw + dx) * 4;
-                for c in 0..4 {
-                    acc[c] += temp[ti + c] * w;
-                }
-                wsum += w;
-            }
-            let oi = (dy * dw + dx) * 4;
-            let inv = if wsum.abs() > 1e-6 { 1.0 / wsum } else { 1.0 };
-            for c in 0..4 {
-                let mut v = (acc[c] * inv).clamp(0.0, 1.0);
-                if srgb && c < 3 {
-                    v = v.powf(1.0 / 2.2);
-                }
-                out[oi + c] = (v * 255.0).round().clamp(0.0, 255.0) as u8;
-            }
-        }
-    }
-    out
+    crate::cpp_bridge::resize_rgba8888(src, sw.max(1), sh.max(1), dw.max(1), dh.max(1), mip_filter_id(filter), srgb)
 }
 
 pub fn encode_rgba8888_to_format(fmt: ImageFormat, w: u32, h: u32, src: &[u8]) -> Result<Vec<u8>> {
     let pixel_count = (w as usize) * (h as usize);
+    if let Some(encoded) = crate::cpp_bridge::vtf_encode_uncompressed(fmt as i32, pixel_count as u32, src) {
+        return Ok(encoded);
+    }
     match fmt {
-        ImageFormat::Rgba8888 => Ok(src[..pixel_count * 4].to_vec()),
-        ImageFormat::Rgbx8888 => {
-            let mut out = src[..pixel_count * 4].to_vec();
-            for p in out.chunks_exact_mut(4) {
-                p[3] = 255;
-            }
-            Ok(out)
-        }
-        ImageFormat::Bgra8888 | ImageFormat::Bgrx8888 => {
-            let mut out = vec![0u8; pixel_count * 4];
-            for (dst, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                dst[0] = s[2];
-                dst[1] = s[1];
-                dst[2] = s[0];
-                dst[3] = if fmt == ImageFormat::Bgrx8888 { 255 } else { s[3] };
-            }
-            Ok(out)
-        }
-        ImageFormat::Abgr8888 => {
-            let mut out = vec![0u8; pixel_count * 4];
-            for (dst, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                dst[0] = s[3];
-                dst[1] = s[2];
-                dst[2] = s[1];
-                dst[3] = s[0];
-            }
-            Ok(out)
-        }
-        ImageFormat::Argb8888 => {
-            let mut out = vec![0u8; pixel_count * 4];
-            for (dst, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                dst[0] = s[3];
-                dst[1] = s[0];
-                dst[2] = s[1];
-                dst[3] = s[2];
-            }
-            Ok(out)
-        }
-        ImageFormat::Rgb888 => {
-            let mut out = vec![0u8; pixel_count * 3];
-            for (dst, s) in out.chunks_exact_mut(3).zip(src.chunks_exact(4)) {
-                dst[0] = s[0];
-                dst[1] = s[1];
-                dst[2] = s[2];
-            }
-            Ok(out)
-        }
-        ImageFormat::Bgr888 => {
-            let mut out = vec![0u8; pixel_count * 3];
-            for (dst, s) in out.chunks_exact_mut(3).zip(src.chunks_exact(4)) {
-                dst[0] = s[2];
-                dst[1] = s[1];
-                dst[2] = s[0];
-            }
-            Ok(out)
-        }
-        ImageFormat::Rgb565 | ImageFormat::Bgr565 => {
-            let mut out = vec![0u8; pixel_count * 2];
-            for (dst, s) in out.chunks_exact_mut(2).zip(src.chunks_exact(4)) {
-                let (c0, c2) = if fmt == ImageFormat::Rgb565 {
-                    (s[0], s[2])
-                } else {
-                    (s[2], s[0])
-                };
-                let v = (((c0 as u16) >> 3) << 11) | (((s[1] as u16) >> 2) << 5) | ((c2 as u16) >> 3);
-                dst.copy_from_slice(&v.to_le_bytes());
-            }
-            Ok(out)
-        }
-        ImageFormat::Bgra4444 => {
-            let mut out = vec![0u8; pixel_count * 2];
-            for (dst, s) in out.chunks_exact_mut(2).zip(src.chunks_exact(4)) {
-                let v = (((s[3] as u16) >> 4) << 12)
-                    | (((s[0] as u16) >> 4) << 8)
-                    | (((s[1] as u16) >> 4) << 4)
-                    | ((s[2] as u16) >> 4);
-                dst.copy_from_slice(&v.to_le_bytes());
-            }
-            Ok(out)
-        }
-        ImageFormat::Bgra5551 | ImageFormat::Bgrx5551 => {
-            let mut out = vec![0u8; pixel_count * 2];
-            for (dst, s) in out.chunks_exact_mut(2).zip(src.chunks_exact(4)) {
-                let a = if fmt == ImageFormat::Bgrx5551 || s[3] >= 128 {
-                    0x8000u16
-                } else {
-                    0
-                };
-                let v = a | (((s[0] as u16) >> 3) << 10) | (((s[1] as u16) >> 3) << 5) | ((s[2] as u16) >> 3);
-                dst.copy_from_slice(&v.to_le_bytes());
-            }
-            Ok(out)
-        }
-        ImageFormat::I8 | ImageFormat::R8 => {
-            let mut out = vec![0u8; pixel_count];
-            for (dst, s) in out.iter_mut().zip(src.chunks_exact(4)) {
-                *dst = if fmt == ImageFormat::I8 {
-                    ((s[0] as u16 + s[1] as u16 + s[2] as u16) / 3) as u8
-                } else {
-                    s[0]
-                };
-            }
-            Ok(out)
-        }
-        ImageFormat::Ia88 => {
-            let mut out = vec![0u8; pixel_count * 2];
-            for (dst, s) in out.chunks_exact_mut(2).zip(src.chunks_exact(4)) {
-                dst[0] = ((s[0] as u16 + s[1] as u16 + s[2] as u16) / 3) as u8;
-                dst[1] = s[3];
-            }
-            Ok(out)
-        }
-        ImageFormat::A8 => {
-            let mut out = vec![0u8; pixel_count];
-            for (dst, s) in out.iter_mut().zip(src.chunks_exact(4)) {
-                *dst = s[3];
-            }
-            Ok(out)
-        }
-        ImageFormat::Uv88 => {
-            let mut out = vec![0u8; pixel_count * 2];
-            for (dst, s) in out.chunks_exact_mut(2).zip(src.chunks_exact(4)) {
-                dst[0] = s[0];
-                dst[1] = s[1];
-            }
-            Ok(out)
-        }
         ImageFormat::Dxt1 | ImageFormat::Dxt1OneBitAlpha => {
-            Ok(encode_dxt1(w as usize, h as usize, src, fmt == ImageFormat::Dxt1OneBitAlpha))
+            let mode = if fmt == ImageFormat::Dxt1OneBitAlpha {
+                crate::cpp_bridge::DxtCodecMode::Dxt1OneBitAlpha
+            } else {
+                crate::cpp_bridge::DxtCodecMode::Dxt1
+            };
+            Ok(crate::cpp_bridge::dxt_encode_from_rgba8888(w, h, src, mode))
         }
-        ImageFormat::Dxt3 => Ok(encode_dxt3(w as usize, h as usize, src)),
-        ImageFormat::Dxt5 => Ok(encode_dxt5(w as usize, h as usize, src)),
+        ImageFormat::Dxt3 => Ok(crate::cpp_bridge::dxt_encode_from_rgba8888(
+            w,
+            h,
+            src,
+            crate::cpp_bridge::DxtCodecMode::Dxt3,
+        )),
+        ImageFormat::Dxt5 => Ok(crate::cpp_bridge::dxt_encode_from_rgba8888(
+            w,
+            h,
+            src,
+            crate::cpp_bridge::DxtCodecMode::Dxt5,
+        )),
         _ => Err(VpkError::Unsupported(format!(
             "Encoding to VTF format {} is not supported",
             fmt.name()
@@ -1535,657 +1220,28 @@ pub fn encode_rgba8888_to_format(fmt: ImageFormat, w: u32, h: u32, src: &[u8]) -
     }
 }
 
-fn rgb888_to_rgb565(r: u8, g: u8, b: u8) -> u16 {
-    (((r as u16) >> 3) << 11) | (((g as u16) >> 2) << 5) | ((b as u16) >> 3)
-}
-
-fn extract_block(w: usize, h: usize, src: &[u8], bx: usize, by: usize) -> [[u8; 4]; 16] {
-    let mut block = [[0u8; 4]; 16];
-    for py in 0..4 {
-        let y = (by * 4 + py).min(h - 1);
-        for px in 0..4 {
-            let x = (bx * 4 + px).min(w - 1);
-            let idx = (y * w + x) * 4;
-            block[py * 4 + px].copy_from_slice(&src[idx..idx + 4]);
-        }
-    }
-    block
-}
-
-fn encode_dxt_color_block(block: &[[u8; 4]; 16], one_bit_alpha: bool) -> [u8; 8] {
-    let mut has_alpha = false;
-    if one_bit_alpha {
-        for px in block {
-            if px[3] < 128 {
-                has_alpha = true;
-                break;
-            }
-        }
-    }
-
-    let mut min_rgb = [255u8; 3];
-    let mut max_rgb = [0u8; 3];
-    let mut any_opaque = false;
-    for px in block {
-        if one_bit_alpha && px[3] < 128 {
-            continue;
-        }
-        any_opaque = true;
-        for c in 0..3 {
-            min_rgb[c] = min_rgb[c].min(px[c]);
-            max_rgb[c] = max_rgb[c].max(px[c]);
-        }
-    }
-    if !any_opaque {
-        min_rgb = [0; 3];
-        max_rgb = [0; 3];
-    }
-
-    // Slight inset to minimize quantization error
-    let mut c0 = rgb888_to_rgb565(max_rgb[0], max_rgb[1], max_rgb[2]);
-    let mut c1 = rgb888_to_rgb565(min_rgb[0], min_rgb[1], min_rgb[2]);
-
-    if has_alpha {
-        if c0 > c1 {
-            std::mem::swap(&mut c0, &mut c1);
-        }
-    } else if c0 < c1 {
-        std::mem::swap(&mut c0, &mut c1);
-    } else if c0 == c1 && c0 > 0 {
-        // Keep c0 > c1 when possible for 4-color mode
-        c1 -= 1;
-    }
-
-    let rgb0 = rgb565_to_rgb888(c0);
-    let rgb1 = rgb565_to_rgb888(c1);
-    let pal: [[u8; 3]; 4] = if c0 > c1 {
-        [
-            rgb0,
-            rgb1,
-            [
-                ((2 * rgb0[0] as u16 + rgb1[0] as u16) / 3) as u8,
-                ((2 * rgb0[1] as u16 + rgb1[1] as u16) / 3) as u8,
-                ((2 * rgb0[2] as u16 + rgb1[2] as u16) / 3) as u8,
-            ],
-            [
-                ((rgb0[0] as u16 + 2 * rgb1[0] as u16) / 3) as u8,
-                ((rgb0[1] as u16 + 2 * rgb1[1] as u16) / 3) as u8,
-                ((rgb0[2] as u16 + 2 * rgb1[2] as u16) / 3) as u8,
-            ],
-        ]
-    } else {
-        [
-            rgb0,
-            rgb1,
-            [
-                ((rgb0[0] as u16 + rgb1[0] as u16) / 2) as u8,
-                ((rgb0[1] as u16 + rgb1[1] as u16) / 2) as u8,
-                ((rgb0[2] as u16 + rgb1[2] as u16) / 2) as u8,
-            ],
-            [0, 0, 0],
-        ]
-    };
-
-    let limit = if c0 > c1 || !has_alpha { 4 } else { 3 };
-    let mut code = 0u32;
-    for (i, px) in block.iter().enumerate() {
-        let best_idx = if has_alpha && px[3] < 128 {
-            3u32
-        } else {
-            let mut best = 0u32;
-            let mut best_dist = i32::MAX;
-            for (pi, p) in pal.iter().take(limit).enumerate() {
-                let dr = px[0] as i32 - p[0] as i32;
-                let dg = px[1] as i32 - p[1] as i32;
-                let db = px[2] as i32 - p[2] as i32;
-                let dist = dr * dr + dg * dg + db * db;
-                if dist < best_dist {
-                    best_dist = dist;
-                    best = pi as u32;
-                }
-            }
-            best
-        };
-        code |= best_idx << (2 * i);
-    }
-
-    let mut out = [0u8; 8];
-    out[0..2].copy_from_slice(&c0.to_le_bytes());
-    out[2..4].copy_from_slice(&c1.to_le_bytes());
-    out[4..8].copy_from_slice(&code.to_le_bytes());
-    out
-}
-
-fn encode_bc4_block(alphas: &[u8; 16]) -> [u8; 8] {
-    let mut a0 = *alphas.iter().max().unwrap();
-    let a1 = *alphas.iter().min().unwrap();
-    if a0 == a1 {
-        let mut out = [0u8; 8];
-        out[0] = a0;
-        out[1] = a1;
-        return out;
-    }
-    if a0 < a1 {
-        a0 = a1;
-    }
-    let mut lut = [0u8; 8];
-    lut[0] = a0;
-    lut[1] = a1;
-    for i in 1..=6 {
-        lut[1 + i] = (((7 - i) as u16 * a0 as u16 + i as u16 * a1 as u16) / 7) as u8;
-    }
-    let mut bits = 0u64;
-    for (i, &a) in alphas.iter().enumerate() {
-        let mut best = 0u64;
-        let mut best_d = i32::MAX;
-        for (li, &lv) in lut.iter().enumerate() {
-            let d = (a as i32 - lv as i32).abs();
-            if d < best_d {
-                best_d = d;
-                best = li as u64;
-            }
-        }
-        bits |= best << (3 * i);
-    }
-    let mut out = [0u8; 8];
-    out[0] = a0;
-    out[1] = a1;
-    out[2..8].copy_from_slice(&bits.to_le_bytes()[..6]);
-    out
-}
-
-fn encode_dxt1(w: usize, h: usize, src: &[u8], one_bit_alpha: bool) -> Vec<u8> {
-    let bw = w.div_ceil(4);
-    let bh = h.div_ceil(4);
-    let mut out = Vec::with_capacity(bw * bh * 8);
-    for by in 0..bh {
-        for bx in 0..bw {
-            let block = extract_block(w, h, src, bx, by);
-            out.extend_from_slice(&encode_dxt_color_block(&block, one_bit_alpha));
-        }
-    }
-    out
-}
-
-fn encode_dxt3(w: usize, h: usize, src: &[u8]) -> Vec<u8> {
-    let bw = w.div_ceil(4);
-    let bh = h.div_ceil(4);
-    let mut out = Vec::with_capacity(bw * bh * 16);
-    for by in 0..bh {
-        for bx in 0..bw {
-            let block = extract_block(w, h, src, bx, by);
-            let mut alpha_bits = 0u64;
-            for (i, px) in block.iter().enumerate() {
-                let a4 = (px[3] >> 4) as u64;
-                alpha_bits |= a4 << (4 * i);
-            }
-            out.extend_from_slice(&alpha_bits.to_le_bytes());
-            out.extend_from_slice(&encode_dxt_color_block(&block, false));
-        }
-    }
-    out
-}
-
-fn encode_dxt5(w: usize, h: usize, src: &[u8]) -> Vec<u8> {
-    let bw = w.div_ceil(4);
-    let bh = h.div_ceil(4);
-    let mut out = Vec::with_capacity(bw * bh * 16);
-    for by in 0..bh {
-        for bx in 0..bw {
-            let block = extract_block(w, h, src, bx, by);
-            let mut alphas = [0u8; 16];
-            for (i, px) in block.iter().enumerate() {
-                alphas[i] = px[3];
-            }
-            out.extend_from_slice(&encode_bc4_block(&alphas));
-            out.extend_from_slice(&encode_dxt_color_block(&block, false));
-        }
-    }
-    out
-}
-
 pub fn decode_format_to_rgba8888(fmt: ImageFormat, w: u32, h: u32, src: &[u8]) -> Result<Vec<u8>> {
     let pixel_count = (w as usize) * (h as usize);
-    let mut out = vec![0u8; pixel_count * 4];
+    if let Some(decoded) = crate::cpp_bridge::vtf_decode_uncompressed(fmt as i32, pixel_count as u32, src) {
+        return Ok(decoded);
+    }
     match fmt {
-        ImageFormat::Rgba8888 | ImageFormat::Rgbx8888 => {
-            out.copy_from_slice(&src[..pixel_count * 4]);
-            if fmt == ImageFormat::Rgbx8888 {
-                for p in out.chunks_exact_mut(4) {
-                    p[3] = 255;
-                }
-            }
-        }
-        ImageFormat::Bgra8888 | ImageFormat::Bgrx8888 => {
-            for (dst, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                dst[0] = s[2];
-                dst[1] = s[1];
-                dst[2] = s[0];
-                dst[3] = if fmt == ImageFormat::Bgrx8888 { 255 } else { s[3] };
-            }
-        }
-        ImageFormat::Abgr8888 => {
-            for (dst, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                dst[0] = s[3];
-                dst[1] = s[2];
-                dst[2] = s[1];
-                dst[3] = s[0];
-            }
-        }
-        ImageFormat::Argb8888 => {
-            for (dst, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(4)) {
-                dst[0] = s[1];
-                dst[1] = s[2];
-                dst[2] = s[3];
-                dst[3] = s[0];
-            }
-        }
-        ImageFormat::Rgb888 | ImageFormat::Rgb888Bluescreen => {
-            for (dst, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(3)) {
-                dst[0] = s[0];
-                dst[1] = s[1];
-                dst[2] = s[2];
-                dst[3] = if fmt == ImageFormat::Rgb888Bluescreen && s[0] == 0 && s[1] == 0 && s[2] == 255 {
-                    0
-                } else {
-                    255
-                };
-            }
-        }
-        ImageFormat::Bgr888 | ImageFormat::Bgr888Bluescreen => {
-            for (dst, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(3)) {
-                dst[0] = s[2];
-                dst[1] = s[1];
-                dst[2] = s[0];
-                dst[3] = if fmt == ImageFormat::Bgr888Bluescreen && s[2] == 0 && s[1] == 0 && s[0] == 255 {
-                    0
-                } else {
-                    255
-                };
-            }
-        }
-        ImageFormat::Rgb565 | ImageFormat::Bgr565 => {
-            for (dst, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(2)) {
-                let v = u16::from_le_bytes([s[0], s[1]]);
-                let r = (((v >> 11) & 0x1F) * 255 / 31) as u8;
-                let g = (((v >> 5) & 0x3F) * 255 / 63) as u8;
-                let b = ((v & 0x1F) * 255 / 31) as u8;
-                if fmt == ImageFormat::Rgb565 {
-                    dst[0] = r;
-                    dst[1] = g;
-                    dst[2] = b;
-                } else {
-                    dst[0] = b;
-                    dst[1] = g;
-                    dst[2] = r;
-                }
-                dst[3] = 255;
-            }
-        }
-        ImageFormat::Bgra4444 => {
-            for (dst, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(2)) {
-                let v = u16::from_le_bytes([s[0], s[1]]);
-                dst[2] = ((v & 0xF) * 17) as u8;
-                dst[1] = (((v >> 4) & 0xF) * 17) as u8;
-                dst[0] = (((v >> 8) & 0xF) * 17) as u8;
-                dst[3] = (((v >> 12) & 0xF) * 17) as u8;
-            }
-        }
-        ImageFormat::Bgra5551 | ImageFormat::Bgrx5551 => {
-            for (dst, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(2)) {
-                let v = u16::from_le_bytes([s[0], s[1]]);
-                dst[2] = ((v & 0x1F) * 255 / 31) as u8;
-                dst[1] = (((v >> 5) & 0x1F) * 255 / 31) as u8;
-                dst[0] = (((v >> 10) & 0x1F) * 255 / 31) as u8;
-                dst[3] = if fmt == ImageFormat::Bgrx5551 || (v & 0x8000) != 0 {
-                    255
-                } else {
-                    0
-                };
-            }
-        }
-        ImageFormat::I8 | ImageFormat::R8 => {
-            for (dst, &v) in out.chunks_exact_mut(4).zip(src.iter()) {
-                dst[0] = v;
-                dst[1] = if fmt == ImageFormat::I8 { v } else { 0 };
-                dst[2] = if fmt == ImageFormat::I8 { v } else { 0 };
-                dst[3] = 255;
-            }
-        }
-        ImageFormat::Ia88 => {
-            for (dst, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(2)) {
-                dst[0] = s[0];
-                dst[1] = s[0];
-                dst[2] = s[0];
-                dst[3] = s[1];
-            }
-        }
-        ImageFormat::A8 => {
-            for (dst, &a) in out.chunks_exact_mut(4).zip(src.iter()) {
-                dst[0] = 255;
-                dst[1] = 255;
-                dst[2] = 255;
-                dst[3] = a;
-            }
-        }
-        ImageFormat::Uv88 => {
-            for (dst, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(2)) {
-                dst[0] = s[0];
-                dst[1] = s[1];
-                dst[2] = 128;
-                dst[3] = 255;
-            }
-        }
-        ImageFormat::Uvwq8888 | ImageFormat::Uvlx8888 => {
-            out.copy_from_slice(&src[..pixel_count * 4]);
-        }
-        ImageFormat::Rgba16161616 => {
-            for (dst, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(8)) {
-                dst[0] = s[1];
-                dst[1] = s[3];
-                dst[2] = s[5];
-                dst[3] = s[7];
-            }
-        }
-        ImageFormat::Rgba16161616f => {
-            for (dst, s) in out.chunks_exact_mut(4).zip(src.chunks_exact(8)) {
-                dst[0] = f16_to_u8(u16::from_le_bytes([s[0], s[1]]));
-                dst[1] = f16_to_u8(u16::from_le_bytes([s[2], s[3]]));
-                dst[2] = f16_to_u8(u16::from_le_bytes([s[4], s[5]]));
-                dst[3] = f16_to_u8(u16::from_le_bytes([s[6], s[7]]));
-            }
-        }
         ImageFormat::Dxt1 | ImageFormat::Dxt1OneBitAlpha => {
-            decode_dxt1(w as usize, h as usize, src, &mut out, fmt == ImageFormat::Dxt1OneBitAlpha);
-        }
-        ImageFormat::Dxt3 => {
-            decode_dxt3(w as usize, h as usize, src, &mut out);
-        }
-        ImageFormat::Dxt5 => {
-            decode_dxt5(w as usize, h as usize, src, &mut out);
-        }
-        ImageFormat::Ati1n => {
-            decode_ati1n(w as usize, h as usize, src, &mut out);
-        }
-        ImageFormat::Ati2n => {
-            decode_ati2n(w as usize, h as usize, src, &mut out);
-        }
-        _ => {
-            return Err(VpkError::Unsupported(format!(
-                "Decoding VTF format {} is not implemented",
-                fmt.name()
-            )));
-        }
-    }
-    Ok(out)
-}
-
-fn f16_to_u8(bits: u16) -> u8 {
-    let sign = (bits >> 15) & 1;
-    let exp = ((bits >> 10) & 0x1F) as i32;
-    let frac = (bits & 0x3FF) as f32 / 1024.0;
-    let val = if exp == 0 {
-        frac * 2.0_f32.powi(-14)
-    } else if exp == 31 {
-        1.0
-    } else {
-        (1.0 + frac) * 2.0_f32.powi(exp - 15)
-    };
-    let signed = if sign == 1 { -val } else { val };
-    (signed.clamp(0.0, 1.0) * 255.0) as u8
-}
-
-fn rgb565_to_rgb888(c: u16) -> [u8; 3] {
-    let r = ((c >> 11) & 0x1F) as u8;
-    let g = ((c >> 5) & 0x3F) as u8;
-    let b = (c & 0x1F) as u8;
-    [(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2)]
-}
-
-fn decode_dxt1(w: usize, h: usize, src: &[u8], out: &mut [u8], one_bit_alpha: bool) {
-    let bw = w.div_ceil(4);
-    let bh = h.div_ceil(4);
-    for by in 0..bh {
-        for bx in 0..bw {
-            let block_idx = (by * bw + bx) * 8;
-            if block_idx + 8 > src.len() {
-                continue;
-            }
-            let b = &src[block_idx..block_idx + 8];
-            let c0 = u16::from_le_bytes([b[0], b[1]]);
-            let c1 = u16::from_le_bytes([b[2], b[3]]);
-            let code = u32::from_le_bytes([b[4], b[5], b[6], b[7]]);
-
-            let rgb0 = rgb565_to_rgb888(c0);
-            let rgb1 = rgb565_to_rgb888(c1);
-            let mut pal = [[0u8; 4]; 4];
-            pal[0] = [rgb0[0], rgb0[1], rgb0[2], 255];
-            pal[1] = [rgb1[0], rgb1[1], rgb1[2], 255];
-            if c0 > c1 {
-                pal[2] = [
-                    ((2 * rgb0[0] as u16 + rgb1[0] as u16) / 3) as u8,
-                    ((2 * rgb0[1] as u16 + rgb1[1] as u16) / 3) as u8,
-                    ((2 * rgb0[2] as u16 + rgb1[2] as u16) / 3) as u8,
-                    255,
-                ];
-                pal[3] = [
-                    ((rgb0[0] as u16 + 2 * rgb1[0] as u16) / 3) as u8,
-                    ((rgb0[1] as u16 + 2 * rgb1[1] as u16) / 3) as u8,
-                    ((rgb0[2] as u16 + 2 * rgb1[2] as u16) / 3) as u8,
-                    255,
-                ];
+            let mode = if fmt == ImageFormat::Dxt1OneBitAlpha {
+                crate::cpp_bridge::DxtCodecMode::Dxt1OneBitAlpha
             } else {
-                pal[2] = [
-                    ((rgb0[0] as u16 + rgb1[0] as u16) / 2) as u8,
-                    ((rgb0[1] as u16 + rgb1[1] as u16) / 2) as u8,
-                    ((rgb0[2] as u16 + rgb1[2] as u16) / 2) as u8,
-                    255,
-                ];
-                pal[3] = [0, 0, 0, if one_bit_alpha { 0 } else { 255 }];
-            }
-
-            for py in 0..4 {
-                for px in 0..4 {
-                    let x = bx * 4 + px;
-                    let y = by * 4 + py;
-                    if x >= w || y >= h {
-                        continue;
-                    }
-                    let idx = ((code >> (2 * (py * 4 + px))) & 0x3) as usize;
-                    let dst = (y * w + x) * 4;
-                    out[dst..dst + 4].copy_from_slice(&pal[idx]);
-                }
-            }
+                crate::cpp_bridge::DxtCodecMode::Dxt1
+            };
+            Ok(crate::cpp_bridge::dxt_decode_to_rgba8888(w, h, src, mode))
         }
-    }
-}
-
-fn decode_dxt3(w: usize, h: usize, src: &[u8], out: &mut [u8]) {
-    let bw = w.div_ceil(4);
-    let bh = h.div_ceil(4);
-    for by in 0..bh {
-        for bx in 0..bw {
-            let block_idx = (by * bw + bx) * 16;
-            if block_idx + 16 > src.len() {
-                continue;
-            }
-            let b = &src[block_idx..block_idx + 16];
-            let alpha_bits = u64::from_le_bytes(b[0..8].try_into().unwrap());
-            let c0 = u16::from_le_bytes([b[8], b[9]]);
-            let c1 = u16::from_le_bytes([b[10], b[11]]);
-            let code = u32::from_le_bytes([b[12], b[13], b[14], b[15]]);
-            let rgb0 = rgb565_to_rgb888(c0);
-            let rgb1 = rgb565_to_rgb888(c1);
-            let pal = [
-                rgb0,
-                rgb1,
-                [
-                    ((2 * rgb0[0] as u16 + rgb1[0] as u16) / 3) as u8,
-                    ((2 * rgb0[1] as u16 + rgb1[1] as u16) / 3) as u8,
-                    ((2 * rgb0[2] as u16 + rgb1[2] as u16) / 3) as u8,
-                ],
-                [
-                    ((rgb0[0] as u16 + 2 * rgb1[0] as u16) / 3) as u8,
-                    ((rgb0[1] as u16 + 2 * rgb1[1] as u16) / 3) as u8,
-                    ((rgb0[2] as u16 + 2 * rgb1[2] as u16) / 3) as u8,
-                ],
-            ];
-            for py in 0..4 {
-                for px in 0..4 {
-                    let x = bx * 4 + px;
-                    let y = by * 4 + py;
-                    if x >= w || y >= h {
-                        continue;
-                    }
-                    let bit_i = py * 4 + px;
-                    let idx = ((code >> (2 * bit_i)) & 0x3) as usize;
-                    let a4 = ((alpha_bits >> (4 * bit_i)) & 0xF) as u8;
-                    let dst = (y * w + x) * 4;
-                    out[dst] = pal[idx][0];
-                    out[dst + 1] = pal[idx][1];
-                    out[dst + 2] = pal[idx][2];
-                    out[dst + 3] = (a4 << 4) | a4;
-                }
-            }
-        }
-    }
-}
-
-fn decode_bc4_block(b: &[u8]) -> [u8; 16] {
-    let a0 = b[0];
-    let a1 = b[1];
-    let mut lut = [0u8; 8];
-    lut[0] = a0;
-    lut[1] = a1;
-    if a0 > a1 {
-        for i in 1..=6 {
-            lut[1 + i] = (((7 - i) as u16 * a0 as u16 + i as u16 * a1 as u16) / 7) as u8;
-        }
-    } else {
-        for i in 1..=4 {
-            lut[1 + i] = (((5 - i) as u16 * a0 as u16 + i as u16 * a1 as u16) / 5) as u8;
-        }
-        lut[6] = 0;
-        lut[7] = 255;
-    }
-    let mut bits = 0u64;
-    for i in 0..6 {
-        bits |= (b[2 + i] as u64) << (8 * i);
-    }
-    let mut res = [0u8; 16];
-    for (i, out_px) in res.iter_mut().enumerate() {
-        let idx = ((bits >> (3 * i)) & 0x7) as usize;
-        *out_px = lut[idx];
-    }
-    res
-}
-
-fn decode_dxt5(w: usize, h: usize, src: &[u8], out: &mut [u8]) {
-    let bw = w.div_ceil(4);
-    let bh = h.div_ceil(4);
-    for by in 0..bh {
-        for bx in 0..bw {
-            let block_idx = (by * bw + bx) * 16;
-            if block_idx + 16 > src.len() {
-                continue;
-            }
-            let b = &src[block_idx..block_idx + 16];
-            let alphas = decode_bc4_block(&b[0..8]);
-            let c0 = u16::from_le_bytes([b[8], b[9]]);
-            let c1 = u16::from_le_bytes([b[10], b[11]]);
-            let code = u32::from_le_bytes([b[12], b[13], b[14], b[15]]);
-            let rgb0 = rgb565_to_rgb888(c0);
-            let rgb1 = rgb565_to_rgb888(c1);
-            let pal = [
-                rgb0,
-                rgb1,
-                [
-                    ((2 * rgb0[0] as u16 + rgb1[0] as u16) / 3) as u8,
-                    ((2 * rgb0[1] as u16 + rgb1[1] as u16) / 3) as u8,
-                    ((2 * rgb0[2] as u16 + rgb1[2] as u16) / 3) as u8,
-                ],
-                [
-                    ((rgb0[0] as u16 + 2 * rgb1[0] as u16) / 3) as u8,
-                    ((rgb0[1] as u16 + 2 * rgb1[1] as u16) / 3) as u8,
-                    ((rgb0[2] as u16 + 2 * rgb1[2] as u16) / 3) as u8,
-                ],
-            ];
-            for py in 0..4 {
-                for px in 0..4 {
-                    let x = bx * 4 + px;
-                    let y = by * 4 + py;
-                    if x >= w || y >= h {
-                        continue;
-                    }
-                    let bit_i = py * 4 + px;
-                    let idx = ((code >> (2 * bit_i)) & 0x3) as usize;
-                    let dst = (y * w + x) * 4;
-                    out[dst] = pal[idx][0];
-                    out[dst + 1] = pal[idx][1];
-                    out[dst + 2] = pal[idx][2];
-                    out[dst + 3] = alphas[bit_i];
-                }
-            }
-        }
-    }
-}
-
-fn decode_ati1n(w: usize, h: usize, src: &[u8], out: &mut [u8]) {
-    let bw = w.div_ceil(4);
-    let bh = h.div_ceil(4);
-    for by in 0..bh {
-        for bx in 0..bw {
-            let block_idx = (by * bw + bx) * 8;
-            if block_idx + 8 > src.len() {
-                continue;
-            }
-            let vals = decode_bc4_block(&src[block_idx..block_idx + 8]);
-            for py in 0..4 {
-                for px in 0..4 {
-                    let x = bx * 4 + px;
-                    let y = by * 4 + py;
-                    if x >= w || y >= h {
-                        continue;
-                    }
-                    let v = vals[py * 4 + px];
-                    let dst = (y * w + x) * 4;
-                    out[dst] = v;
-                    out[dst + 1] = v;
-                    out[dst + 2] = v;
-                    out[dst + 3] = 255;
-                }
-            }
-        }
-    }
-}
-
-fn decode_ati2n(w: usize, h: usize, src: &[u8], out: &mut [u8]) {
-    let bw = w.div_ceil(4);
-    let bh = h.div_ceil(4);
-    for by in 0..bh {
-        for bx in 0..bw {
-            let block_idx = (by * bw + bx) * 16;
-            if block_idx + 16 > src.len() {
-                continue;
-            }
-            let r = decode_bc4_block(&src[block_idx..block_idx + 8]);
-            let g = decode_bc4_block(&src[block_idx + 8..block_idx + 16]);
-            for py in 0..4 {
-                for px in 0..4 {
-                    let x = bx * 4 + px;
-                    let y = by * 4 + py;
-                    if x >= w || y >= h {
-                        continue;
-                    }
-                    let i = py * 4 + px;
-                    let dst = (y * w + x) * 4;
-                    out[dst] = r[i];
-                    out[dst + 1] = g[i];
-                    out[dst + 2] = 255;
-                    out[dst + 3] = 255;
-                }
-            }
-        }
+        ImageFormat::Dxt3 => Ok(crate::cpp_bridge::dxt_decode_to_rgba8888(w, h, src, crate::cpp_bridge::DxtCodecMode::Dxt3)),
+        ImageFormat::Dxt5 => Ok(crate::cpp_bridge::dxt_decode_to_rgba8888(w, h, src, crate::cpp_bridge::DxtCodecMode::Dxt5)),
+        ImageFormat::Ati1n => Ok(crate::cpp_bridge::dxt_decode_to_rgba8888(w, h, src, crate::cpp_bridge::DxtCodecMode::Ati1n)),
+        ImageFormat::Ati2n => Ok(crate::cpp_bridge::dxt_decode_to_rgba8888(w, h, src, crate::cpp_bridge::DxtCodecMode::Ati2n)),
+        _ => Err(VpkError::Unsupported(format!(
+            "Decoding VTF format {} is not implemented",
+            fmt.name()
+        ))),
     }
 }
 

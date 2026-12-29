@@ -217,6 +217,8 @@ pub struct MdlExtendedInfo {
     pub pose_params: Vec<MdlPoseParam>,
     pub bodygroup_presets: Vec<MdlBodyGroupPreset>,
     pub bone_flex_drivers: Vec<MdlBoneFlexDriver>,
+    pub vertex_cavity: Vec<f32>,
+    pub mesh_stats: crate::cpp_bridge::NativeMeshStats,
 }
 
 #[derive(Debug, Clone, Default)]
@@ -769,86 +771,40 @@ impl BakedModel {
             .map(|i| mul_3x4(world_posed[i], self.bones[i].pose_to_bone))
             .collect();
 
-        let mut out = Vec::with_capacity(self.vertices.len());
+        let vc = self.vertices.len();
+        let mut bind_pos = Vec::with_capacity(vc);
+        let mut bind_norm = Vec::with_capacity(vc);
+        let mut vw_bones = Vec::with_capacity(vc);
+        let mut vw_weights = Vec::with_capacity(vc);
+        let mut vw_counts = Vec::with_capacity(vc);
         for (vi, v) in self.vertices.iter().enumerate() {
-            let (dp_src, dn_src) = flex_deltas_src
-                .and_then(|s| s.get(vi).copied())
-                .unwrap_or(([0.0; 3], [0.0; 3]));
+            bind_pos.push(v.pos);
+            bind_norm.push(v.normal);
             let vw = self.vertex_weights.get(vi).copied().unwrap_or_default();
-            let count = (vw.num_bones as usize).min(3);
-            if count == 0 {
-                out.push(MdlVertex {
-                    pos: [
-                        v.pos[0] + dp_src[0] + offset_yup[0],
-                        v.pos[1] + dp_src[2] + offset_yup[1],
-                        v.pos[2] - dp_src[1] + offset_yup[2],
-                    ],
-                    normal: v.normal,
-                    uv: v.uv,
-                });
-                continue;
-            }
-            let p_src = [
-                v.pos[0] + dp_src[0],
-                -v.pos[2] + dp_src[1],
-                v.pos[1] + dp_src[2],
-            ];
-            let n_src = [
-                v.normal[0] + dn_src[0],
-                -v.normal[2] + dn_src[1],
-                v.normal[1] + dn_src[2],
-            ];
-
-            let mut acc_p = [0.0f32; 3];
-            let mut acc_n = [0.0f32; 3];
-            let mut w_sum = 0.0f32;
-            for k in 0..count {
-                let bi = vw.bones[k] as usize;
-                let w = vw.weights[k];
-                if bi < n && w > 0.0 {
-                    w_sum += w;
-                    let m = &skin_mats[bi];
-                    let tp = mul_point_3x4(m, p_src);
-                    let tn = mul_vec_3x4(m, n_src);
-                    acc_p[0] += tp[0] * w;
-                    acc_p[1] += tp[1] * w;
-                    acc_p[2] += tp[2] * w;
-                    acc_n[0] += tn[0] * w;
-                    acc_n[1] += tn[1] * w;
-                    acc_n[2] += tn[2] * w;
-                }
-            }
-            if w_sum <= 1e-5 {
-                out.push(MdlVertex {
-                    pos: [
-                        v.pos[0] + offset_yup[0],
-                        v.pos[1] + offset_yup[1],
-                        v.pos[2] + offset_yup[2],
-                    ],
-                    normal: v.normal,
-                    uv: v.uv,
-                });
-                continue;
-            }
-            let inv_w = 1.0 / w_sum;
-            let px = acc_p[0] * inv_w;
-            let py = acc_p[1] * inv_w;
-            let pz = acc_p[2] * inv_w;
-            let nx_s = acc_n[0] * inv_w;
-            let ny_s = acc_n[1] * inv_w;
-            let nz_s = acc_n[2] * inv_w;
-            let nlen = (nx_s * nx_s + ny_s * ny_s + nz_s * nz_s).sqrt();
-            let (nx, ny, nz) = if nlen > 1e-6 {
-                (nx_s / nlen, ny_s / nlen, nz_s / nlen)
-            } else {
-                (n_src[0], n_src[1], n_src[2])
-            };
-            out.push(MdlVertex {
-                pos: [px + offset_yup[0], pz + offset_yup[1], -py + offset_yup[2]],
-                normal: [nx, nz, -ny],
-                uv: v.uv,
-            });
+            vw_bones.push([vw.bones[0] as i32, vw.bones[1] as i32, vw.bones[2] as i32]);
+            vw_weights.push(vw.weights);
+            vw_counts.push(vw.num_bones);
         }
+        let (out_pos, out_norm) = crate::cpp_bridge::skin_from_world_posed_flex(
+            &bind_pos,
+            &bind_norm,
+            &vw_bones,
+            &vw_weights,
+            &vw_counts,
+            &skin_mats,
+            offset_yup,
+            flex_deltas_src,
+        );
+        let out: Vec<MdlVertex> = self
+            .vertices
+            .iter()
+            .enumerate()
+            .map(|(vi, v)| MdlVertex {
+                pos: out_pos[vi],
+                normal: out_norm[vi],
+                uv: v.uv,
+            })
+            .collect();
 
         (out, bone_positions_yup, bone_axes_yup)
     }
@@ -2654,7 +2610,11 @@ pub fn parse_studio_model(
         }
     }
 
-    let ext = parse_mdl_extended_info(mdl_bytes, flex_controllers.len());
+    let mut ext = parse_mdl_extended_info(mdl_bytes, flex_controllers.len());
+    let (vertex_cavity, mesh_stats) =
+        crate::cpp_bridge::analyze_baked_model_geometry(&vertices, &submeshes);
+    ext.vertex_cavity = vertex_cavity;
+    ext.mesh_stats = mesh_stats;
 
     Ok(BakedModel {
         name: model_name,
@@ -3174,6 +3134,12 @@ pub fn parse_goldsrc_model(mdl_bytes: &[u8]) -> Result<BakedModel> {
         });
     }
 
+    let (vertex_cavity, mesh_stats) =
+        crate::cpp_bridge::analyze_baked_model_geometry(&vertices, &submeshes);
+    let mut ext = MdlExtendedInfo::default();
+    ext.vertex_cavity = vertex_cavity;
+    ext.mesh_stats = mesh_stats;
+
     Ok(BakedModel {
         name: model_name,
         vertices,
@@ -3196,7 +3162,7 @@ pub fn parse_goldsrc_model(mdl_bytes: &[u8]) -> Result<BakedModel> {
         flex_morphs: Vec::new(),
         bodyparts,
         embedded_textures,
-        ext: MdlExtendedInfo::default(),
+        ext,
     })
 }
 
@@ -3799,53 +3765,19 @@ fn angle_quaternion(angles: [f32; 3]) -> [f32; 4] {
     ])
 }
 
-/// Source `Quaternion48` (16:16:15:1) used by classic RLE `STUDIO_ANIM_RAWROT`.
+/// Source `Quaternion48` (16:16:15:1) used by classic RLE `STUDIO_ANIM_RAWROT` via C++17.
 fn decode_quat48_rle(bytes: &[u8], off: usize) -> Option<[f32; 4]> {
-    let ux = u16_at(bytes, off)?;
-    let uy = u16_at(bytes, off + 2)?;
-    let uz = u16_at(bytes, off + 4)?;
-    let x = ((ux as i32) - 32768) as f32 * (1.0 / 32768.0);
-    let y = ((uy as i32) - 32768) as f32 * (1.0 / 32768.0);
-    let z = (((uz & 0x7FFF) as i32) - 16384) as f32 * (1.0 / 16384.0);
-    let w_abs = (1.0 - x * x - y * y - z * z).max(0.0).sqrt();
-    let w = if (uz & 0x8000) != 0 { -w_abs } else { w_abs };
-    Some(norm_quat([x, y, z, w]))
+    crate::cpp_bridge::decode_quat48_rle(bytes, off)
 }
 
-/// Source `Quaternion64` (21:21:21:1) used by classic RLE `STUDIO_ANIM_RAWROT2`.
+/// Source `Quaternion64` (21:21:21:1) used by classic RLE `STUDIO_ANIM_RAWROT2` via C++17.
 fn decode_quat64_rle(bytes: &[u8], off: usize) -> Option<[f32; 4]> {
-    if off + 8 > bytes.len() {
-        return None;
-    }
-    let raw = u64::from_le_bytes(bytes[off..off + 8].try_into().unwrap());
-    let mask = 0x1F_FFFFu64;
-    let x = (((raw & mask) as i32) - 1_048_576) as f32 * (1.0 / 1_048_576.5);
-    let y = ((((raw >> 21) & mask) as i32) - 1_048_576) as f32 * (1.0 / 1_048_576.5);
-    let z = ((((raw >> 42) & mask) as i32) - 1_048_576) as f32 * (1.0 / 1_048_576.5);
-    let w_abs = (1.0 - x * x - y * y - z * z).max(0.0).sqrt();
-    let w = if ((raw >> 63) & 1) != 0 { -w_abs } else { w_abs };
-    Some(norm_quat([x, y, z, w]))
+    crate::cpp_bridge::decode_quat64_rle(bytes, off)
 }
 
-/// Source `ExtractAnimValue` for `mstudioanimvalue_t` RLE runs.
-fn extract_anim_value(src: &[u8], mut ptr: usize, mut k: i32, scale: f32) -> f32 {
-    loop {
-        if ptr + 2 > src.len() {
-            return 0.0;
-        }
-        let valid = src[ptr] as i32;
-        let total = src[ptr + 1] as i32;
-        if total <= 0 {
-            return 0.0;
-        }
-        if k < total {
-            let slot = if k >= valid { valid } else { k + 1 };
-            let val_off = ptr + (slot.max(0) as usize) * 2;
-            return i16_at(src, val_off).unwrap_or(0) as f32 * scale;
-        }
-        k -= total;
-        ptr += ((valid.max(0) as usize) + 1) * 2;
-    }
+/// Source `ExtractAnimValue` for `mstudioanimvalue_t` RLE runs via C++17.
+fn extract_anim_value(src: &[u8], ptr: usize, k: i32, scale: f32) -> f32 {
+    crate::cpp_bridge::extract_anim_value(src, ptr, k, scale)
 }
 
 #[derive(Debug, Clone)]

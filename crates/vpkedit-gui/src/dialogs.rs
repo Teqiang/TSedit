@@ -213,8 +213,9 @@ const CREDITS_GROUPS: &[(&str, &[(&str, &str, Option<&str>)], Option<&str>)] = &
         None,
     ),
     (
-        "3. Modelos 3D y animaciones",
+        "3. Modelos 3D, render y animaciones",
         &[
+            ("Blender Workbench (shaders 3D)", "Blender Foundation", Some("https://www.blender.org/")),
             ("Crowbar", "ZeqMacaw", Some("https://steamcommunity.com/groups/CrowbarTool/")),
             ("SourceIO", "REDxEYE", None),
             ("StudioMDL / Source SDK", "Valve", None),

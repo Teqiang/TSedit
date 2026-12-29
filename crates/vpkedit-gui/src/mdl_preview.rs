@@ -32,6 +32,43 @@ pub enum TransparencyMode {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum WorkbenchMatcap {
+    #[default]
+    BlenderClay = 0,
+    RedWax = 1,
+    PearlCeramic = 2,
+    StudioMetal = 3,
+    Blender4Light = 4,
+}
+
+impl WorkbenchMatcap {
+    fn all() -> &'static [Self] {
+        &[
+            Self::BlenderClay,
+            Self::RedWax,
+            Self::PearlCeramic,
+            Self::StudioMetal,
+            Self::Blender4Light,
+        ]
+    }
+
+    fn label(self, es: bool) -> &'static str {
+        match (self, es) {
+            (Self::BlenderClay, true) => "MatCap: Arcilla Blender",
+            (Self::BlenderClay, false) => "MatCap: Blender Clay",
+            (Self::RedWax, true) => "MatCap: Cera Roja Sculpt",
+            (Self::RedWax, false) => "MatCap: Red Sculpt Wax",
+            (Self::PearlCeramic, true) => "MatCap: Cerámica Perla",
+            (Self::PearlCeramic, false) => "MatCap: Pearl Ceramic",
+            (Self::StudioMetal, true) => "MatCap: Metal Estudio",
+            (Self::StudioMetal, false) => "MatCap: Studio Metal",
+            (Self::Blender4Light, true) => "Studio: Blender 4 Luces",
+            (Self::Blender4Light, false) => "Studio: Blender 4-Light",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) enum StudioFloorStyle {
     #[default]
     Smooth,
@@ -81,6 +118,7 @@ struct GpuVertex {
     pos: [f32; 3],
     normal: [f32; 3],
     uv: [f32; 2],
+    cavity: f32,
 }
 
 #[repr(C)]
@@ -101,6 +139,7 @@ struct MdlUniforms {
     lights_dir: [[f32; 4]; 6],
     lights_col: [[f32; 4]; 6],
     mat_tint: [f32; 4],
+    workbench: [f32; 4],
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -277,6 +316,7 @@ pub(crate) struct MdlGpuState {
     grid_vertex_count: u32,
     stage_buf: Option<wgpu::Buffer>,
     stage_vertex_count: u32,
+    cached_cavity: Vec<f32>,
     submeshes: Vec<GpuSubMesh>,
     textures: Vec<Option<GpuMaterialTex>>,
     render_target: Option<RenderTarget>,
@@ -369,6 +409,11 @@ impl MdlGpuState {
                     offset: 24,
                     shader_location: 2,
                     format: wgpu::VertexFormat::Float32x2,
+                },
+                wgpu::VertexAttribute {
+                    offset: 32,
+                    shader_location: 3,
+                    format: wgpu::VertexFormat::Float32,
                 },
             ],
         };
@@ -465,7 +510,7 @@ impl MdlGpuState {
             "MdlWire",
             None,
             wgpu::PrimitiveTopology::LineList,
-            None,
+            Some(wgpu::BlendState::ALPHA_BLENDING),
             true,
             wgpu::CompareFunction::LessEqual,
             wgpu::StencilState::default(),
@@ -545,6 +590,7 @@ impl MdlGpuState {
             grid_vertex_count: 0,
             stage_buf: None,
             stage_vertex_count: 0,
+            cached_cavity: Vec::new(),
             submeshes: Vec::new(),
             textures: Vec::new(),
             render_target: None,
@@ -904,128 +950,31 @@ impl VisemePose {
     }
 }
 
-fn compile_speech_visemes(text: &str) -> Vec<(f32, VisemePose)> {
-    let lower: Vec<char> = text.to_lowercase().chars().collect();
-    let mut frames = Vec::with_capacity(lower.len() + 2);
-    let mut t = 0.0f32;
-    frames.push((0.0, VisemePose::default()));
-    let mut idx = 0usize;
-    while idx < lower.len() {
-        let c = lower[idx];
-        let next = lower.get(idx + 1).copied();
-        let (dur, pose) = match (c, next) {
-            ('c', Some('h')) | ('s', Some('h')) => {
-                idx += 1;
-                (
-                    0.095,
-                    VisemePose {
-                        jaw: 0.22,
-                        part: 0.35,
-                        funnel: 0.45,
-                        ..Default::default()
-                    },
-                )
-            }
-            ('q', Some('u')) => {
-                idx += 1;
-                (
-                    0.09,
-                    VisemePose {
-                        jaw: 0.24,
-                        pucker: 0.65,
-                        funnel: 0.4,
-                        ..Default::default()
-                    },
-                )
-            }
-            ('a' | 'á' | 'à' | 'ä', _) => (
-                0.115,
-                VisemePose {
-                    jaw: 0.78,
-                    part: 0.68,
-                    lower_lip: 0.42,
-                    ..Default::default()
-                },
-            ),
-            ('e' | 'é' | 'è' | 'ë', _) => (
-                0.105,
-                VisemePose {
-                    jaw: 0.44,
-                    part: 0.52,
-                    stretch: 0.58,
-                    ..Default::default()
-                },
-            ),
-            ('i' | 'í' | 'ì' | 'ï' | 'y', _) => (
-                0.10,
-                VisemePose {
-                    jaw: 0.26,
-                    part: 0.45,
-                    stretch: 0.76,
-                    smile: 0.34,
-                    ..Default::default()
-                },
-            ),
-            ('o' | 'ó' | 'ò' | 'ö', _) => (
-                0.115,
-                VisemePose {
-                    jaw: 0.56,
-                    funnel: 0.78,
-                    pucker: 0.46,
-                    ..Default::default()
-                },
-            ),
-            ('u' | 'ú' | 'ù' | 'ü' | 'w', _) => (
-                0.11,
-                VisemePose {
-                    jaw: 0.22,
-                    pucker: 0.92,
-                    funnel: 0.62,
-                    ..Default::default()
-                },
-            ),
-            ('b' | 'm' | 'p', _) => (
-                0.085,
-                VisemePose {
-                    press: 0.92,
-                    ..Default::default()
-                },
-            ),
-            ('f' | 'v', _) => (
-                0.09,
-                VisemePose {
-                    jaw: 0.14,
-                    bite: 0.85,
-                    upper_raise: 0.32,
-                    ..Default::default()
-                },
-            ),
-            ('s' | 'z' | 'x', _) => (
-                0.085,
-                VisemePose {
-                    jaw: 0.16,
-                    stretch: 0.45,
-                    part: 0.36,
-                    ..Default::default()
-                },
-            ),
-            (' ' | ',' | ';' | ':' | '.' | '!' | '?' | '¡' | '¿', _) => (0.075, VisemePose::default()),
-            _ if c.is_alphabetic() => (
-                0.08,
-                VisemePose {
-                    jaw: 0.35,
-                    part: 0.42,
-                    ..Default::default()
-                },
-            ),
-            _ => (0.05, VisemePose::default()),
-        };
-        t += dur;
-        frames.push((t, pose));
-        idx += 1;
+fn viseme_from_array(v: [f32; 10]) -> VisemePose {
+    VisemePose {
+        jaw: v[0],
+        smile: v[1],
+        pucker: v[2],
+        funnel: v[3],
+        bite: v[4],
+        press: v[5],
+        part: v[6],
+        stretch: v[7],
+        upper_raise: v[8],
+        lower_lip: v[9],
     }
-    frames.push((t + 0.10, VisemePose::default()));
-    frames
+}
+
+fn compile_speech_visemes(text: &str) -> Vec<(f32, VisemePose)> {
+    vpkedit_core::cpp_bridge::compile_speech_visemes(text)
+        .into_iter()
+        .map(|f| {
+            (
+                f[0],
+                viseme_from_array([f[1], f[2], f[3], f[4], f[5], f[6], f[7], f[8], f[9], f[10]]),
+            )
+        })
+        .collect()
 }
 
 fn sample_speech_viseme(frames: &[(f32, VisemePose)], t: f32) -> Option<VisemePose> {
@@ -1244,61 +1193,7 @@ pub(crate) fn build_l4d2_expressions_for_model(base_path: &str, model: &BakedMod
 }
 
 fn source_phoneme_viseme(ph: &str) -> VisemePose {
-    match ph.to_ascii_lowercase().as_str() {
-        "aa" | "ae" | "ah" | "ao" | "ax" | "ay" => VisemePose {
-            jaw: 0.76,
-            part: 0.68,
-            lower_lip: 0.42,
-            ..Default::default()
-        },
-        "eh" | "ey" => VisemePose {
-            jaw: 0.44,
-            part: 0.54,
-            stretch: 0.58,
-            ..Default::default()
-        },
-        "ih" | "iy" | "y" => VisemePose {
-            jaw: 0.25,
-            part: 0.44,
-            stretch: 0.78,
-            smile: 0.34,
-            ..Default::default()
-        },
-        "ow" | "oy" | "aw" => VisemePose {
-            jaw: 0.55,
-            funnel: 0.78,
-            pucker: 0.46,
-            ..Default::default()
-        },
-        "uh" | "uw" | "w" | "er" => VisemePose {
-            jaw: 0.24,
-            pucker: 0.88,
-            funnel: 0.62,
-            ..Default::default()
-        },
-        "b" | "m" | "p" => VisemePose {
-            press: 0.92,
-            ..Default::default()
-        },
-        "f" | "v" => VisemePose {
-            jaw: 0.14,
-            bite: 0.86,
-            upper_raise: 0.32,
-            ..Default::default()
-        },
-        "s" | "z" | "sh" | "zh" | "ch" | "jh" | "th" | "dh" => VisemePose {
-            jaw: 0.20,
-            stretch: 0.46,
-            part: 0.38,
-            funnel: 0.25,
-            ..Default::default()
-        },
-        _ => VisemePose {
-            jaw: 0.34,
-            part: 0.42,
-            ..Default::default()
-        },
-    }
+    viseme_from_array(vpkedit_core::cpp_bridge::phoneme_to_viseme_10(ph))
 }
 
 /// Parses Valve Source `VDAT` phoneme timeline embedded inside `.wav` dialogue files,
@@ -1533,6 +1428,11 @@ pub struct MdlPreview {
     show_grid: bool,
     backdrop: BackdropColor,
     studio_floor: StudioFloorStyle,
+    matcap_preset: WorkbenchMatcap,
+    cavity_enabled: bool,
+    wire_overlay: bool,
+    xray_enabled: bool,
+    silhouette_outline: bool,
     auto_rotate: bool,
     clay_missing_tex: bool,
     show_info_panel: bool,
@@ -1594,16 +1494,11 @@ pub struct MdlPreview {
     eye_mat_mask: Vec<bool>,
     last_eye_cam_pos: Vec3,
     eye_track_camera: bool,
-    // 12 Community Dance animations & Native Source Game animations
+    // Native Source Game animations
     is_biped: bool,
-    anim_tab: AnimTabMode,
-    /// `Some((dance_idx_0_to_11, variant_idx))`
-    anim_mode: Option<(usize, usize)>,
     anim_yaw_offset: f32,
     anim_time: f32,
-    music_muted: bool,
-    music_player: DanceMusicPlayer,
-    active_music_track: Option<usize>,
+    voice_player: VoiceAudioPlayer,
     own_anim_pack: Option<Arc<LoadedAnimPack>>,
     native_sources: Vec<NativeAnimEntry>,
     selected_native_lib: usize,
@@ -1650,13 +1545,6 @@ pub struct MdlPreview {
     jiggle_base_vels: Vec<[f32; 3]>,
     jiggle_boing_phase: f32,
     inspector_ui: crate::mdl_panels::MdlInspectorUiState,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-enum AnimTabMode {
-    #[default]
-    Dances,
-    NativeSource,
 }
 
 #[derive(Debug, Clone)]
@@ -1762,8 +1650,14 @@ fn discover_native_source_anim_libs() -> &'static [NativeAnimEntry] {
 
         for vp in &l4d2_vpks {
             let Ok(pk) = vpkedit_core::PackFile::open(vp, None) else { continue };
+            let mut lower_map: HashMap<String, String> = HashMap::new();
+            for k in pk.entries().keys() {
+                if k.len() >= 10 && (k.starts_with("models/") || k.starts_with("MODELS/")) {
+                    lower_map.insert(k.to_ascii_lowercase(), k.clone());
+                }
+            }
             for &target in L4D2_VPK_ANIM_TARGETS {
-                let Some(mdl_key) = pk.entries().keys().find(|k| k.eq_ignore_ascii_case(target)).cloned() else {
+                let Some(mdl_key) = lower_map.get(target).cloned() else {
                     continue;
                 };
                 let stem = std::path::Path::new(&mdl_key)
@@ -1774,13 +1668,8 @@ fn discover_native_source_anim_libs() -> &'static [NativeAnimEntry] {
                 if !seen_keys.insert(dedup) {
                     continue;
                 }
-                let ani_target = format!("{}.ani", &mdl_key[..mdl_key.len().saturating_sub(4)]);
-                let ani_key = pk
-                    .entries()
-                    .keys()
-                    .find(|k| k.eq_ignore_ascii_case(&ani_target))
-                    .cloned()
-                    .unwrap_or_default();
+                let ani_target = format!("{}.ani", &target[..target.len().saturating_sub(4)]);
+                let ani_key = lower_map.get(&ani_target).cloned().unwrap_or_default();
                 let (tag, name) = friendly_l4d2_anim_label(stem).unwrap_or(("L4D2", stem));
                 out.push(NativeAnimEntry {
                     label: format!("[{tag}] {name}"),
@@ -1827,6 +1716,30 @@ fn discover_native_source_anim_libs() -> &'static [NativeAnimEntry] {
         }
         out
     })
+}
+
+fn try_get_native_source_anim_libs_async(ctx: Option<&egui::Context>) -> Option<&'static [NativeAnimEntry]> {
+    static ASYNC_SLOT: OnceLock<std::sync::Mutex<Option<Vec<NativeAnimEntry>>>> = OnceLock::new();
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let slot = ASYNC_SLOT.get_or_init(|| std::sync::Mutex::new(None));
+    if let Ok(guard) = slot.lock() {
+        if guard.is_some() {
+            return Some(discover_native_source_anim_libs());
+        }
+    }
+    if !STARTED.swap(true, std::sync::atomic::Ordering::SeqCst) {
+        let egui_ctx = ctx.cloned();
+        std::thread::spawn(move || {
+            let libs = discover_native_source_anim_libs().to_vec();
+            if let Ok(mut guard) = slot.lock() {
+                *guard = Some(libs);
+            }
+            if let Some(c) = egui_ctx {
+                c.request_repaint();
+            }
+        });
+    }
+    None
 }
 
 fn load_native_anim_pack(entry: &NativeAnimEntry) -> Option<Arc<LoadedAnimPack>> {
@@ -1956,6 +1869,11 @@ impl MdlPreview {
             show_grid: true,
             backdrop: BackdropColor::Theme,
             studio_floor: StudioFloorStyle::Smooth,
+            matcap_preset: WorkbenchMatcap::BlenderClay,
+            cavity_enabled: true,
+            wire_overlay: false,
+            xray_enabled: false,
+            silhouette_outline: false,
             auto_rotate: false,
             clay_missing_tex: true,
             show_info_panel: false,
@@ -2012,13 +1930,9 @@ impl MdlPreview {
             last_eye_cam_pos: Vec3::splat(f32::MAX),
             eye_track_camera: true,
             is_biped: false,
-            anim_tab: AnimTabMode::Dances,
-            anim_mode: None,
             anim_yaw_offset: 0.0,
             anim_time: 0.0,
-            music_muted: false,
-            music_player: DanceMusicPlayer::new(),
-            active_music_track: None,
+            voice_player: VoiceAudioPlayer::new(),
             own_anim_pack: None,
             native_sources: Vec::new(),
             selected_native_lib: 0,
@@ -2067,16 +1981,10 @@ impl MdlPreview {
     }
 
     pub fn sync_tab_active(&mut self, active: bool) {
-        if !active {
-            if self.active_music_track.is_some() {
-                self.music_player.stop();
-                self.active_music_track = None;
-            }
-            if self.face_wav_playing {
-                self.music_player.stop_voice();
-                self.face_wav_playing = false;
-                self.face_speech_playing = false;
-            }
+        if !active && self.face_wav_playing {
+            self.voice_player.stop_voice();
+            self.face_wav_playing = false;
+            self.face_speech_playing = false;
         }
     }
 
@@ -2369,12 +2277,17 @@ impl MdlPreview {
                         lib,
                     })
                 });
-                self.native_sources = discover_native_source_anim_libs().to_vec();
-                self.selected_native_lib = auto_select_native_lib_for_model(
-                    &baked,
-                    &self.native_sources,
-                    self.own_anim_pack.is_some(),
-                );
+                if let Some(libs) = try_get_native_source_anim_libs_async(None) {
+                    self.native_sources = libs.to_vec();
+                    self.selected_native_lib = auto_select_native_lib_for_model(
+                        &baked,
+                        &self.native_sources,
+                        self.own_anim_pack.is_some(),
+                    );
+                } else {
+                    self.native_sources.clear();
+                    self.selected_native_lib = 0;
+                }
                 self.selected_native_seq = None;
                 self.native_anim_playing = false;
                 self.free_bone_angles = vec![[0.0; 3]; baked.bones.len()];
@@ -2382,17 +2295,9 @@ impl MdlPreview {
                 self.prev_bone_world_pos = baked.bones.iter().map(|b| b.bind_pos_yup).collect();
                 self.prev_bone_world_vel = vec![[0.0; 3]; baked.bones.len()];
                 self.prev_bone_world_valid = false;
-                self.anim_tab = if self.is_biped {
-                    AnimTabMode::Dances
-                } else {
-                    AnimTabMode::NativeSource
-                };
-                self.anim_mode = None;
                 self.anim_yaw_offset = 0.0;
                 self.anim_time = 0.0;
-                self.active_music_track = None;
-                self.music_player.stop();
-                self.music_player.stop_voice();
+                self.voice_player.stop_voice();
                 self.face_expressions = build_l4d2_expressions_for_model(&self.source_base_path, &baked);
                 self.face_expression_idx = 0;
                 self.eyes_mode = EyesMode::Open;
@@ -2444,6 +2349,18 @@ impl MdlPreview {
     ) {
         let s = tr(lang);
         let dark = ui.visuals().dark_mode;
+        if self.native_sources.is_empty() {
+            if let Some(libs) = try_get_native_source_anim_libs_async(Some(ui.ctx())) {
+                self.native_sources = libs.to_vec();
+                if let Some(ref baked) = self.model {
+                    self.selected_native_lib = auto_select_native_lib_for_model(
+                        baked,
+                        &self.native_sources,
+                        self.own_anim_pack.is_some(),
+                    );
+                }
+            }
+        }
         if let Some(ref err) = self.error_message {
             ui.centered_and_justified(|ui| {
                 ui.colored_label(Color32::from_rgb(241, 94, 108), err);
@@ -2527,6 +2444,46 @@ impl MdlPreview {
                     self.shading_mode != ShadingMode::Wireframe,
                     egui::Checkbox::new(&mut self.backface_culling, s.mdl_backface_cull),
                 );
+                let wb_cnt = [self.cavity_enabled, self.wire_overlay, self.xray_enabled, self.silhouette_outline]
+                    .into_iter()
+                    .filter(|&b| b)
+                    .count();
+                let wb_lbl = if wb_cnt > 0 {
+                    format!("Workbench ({wb_cnt})")
+                } else {
+                    "Workbench".to_string()
+                };
+                ui.menu_button(egui::RichText::new(wb_lbl).size(11.5), |ui| {
+                    ui.set_min_width(215.0);
+                    ui.label(
+                        egui::RichText::new(if es { "Estilo MatCap / Estudio:" } else { "MatCap / Studio Preset:" })
+                            .size(10.5)
+                            .color(text_secondary(dark)),
+                    );
+                    for &preset in WorkbenchMatcap::all() {
+                        if ui.selectable_label(self.matcap_preset == preset, preset.label(es)).clicked() {
+                            self.matcap_preset = preset;
+                            self.shading_mode = ShadingMode::ShadedUntextured;
+                        }
+                    }
+                    ui.separator();
+                    ui.checkbox(
+                        &mut self.cavity_enabled,
+                        if es { "Cavity (Surcos y aristas C++)" } else { "Cavity (C++ Ridges & Crevices)" },
+                    );
+                    ui.checkbox(
+                        &mut self.wire_overlay,
+                        if es { "Malla sobre sólido (Overlay)" } else { "Wireframe Overlay" },
+                    );
+                    ui.checkbox(
+                        &mut self.xray_enabled,
+                        if es { "Rayos X (X-Ray)" } else { "X-Ray Transparency" },
+                    );
+                    ui.checkbox(
+                        &mut self.silhouette_outline,
+                        if es { "Contorno silueta (Outline)" } else { "Silhouette Outline" },
+                    );
+                });
 
                 ui.separator();
                 ui.label(format!("{}:", s.mdl_skin));
@@ -2831,14 +2788,10 @@ impl MdlPreview {
                 }
             }
             if let Some(seq_i) = play_embedded_seq {
-                self.anim_tab = AnimTabMode::NativeSource;
                 self.selected_native_lib = 0;
                 self.selected_native_seq = Some(seq_i);
                 self.native_anim_playing = true;
-                self.anim_mode = None;
                 self.shake_model_mode = false;
-                self.music_player.stop();
-                self.active_music_track = None;
                 self.anim_time = 0.0;
                 if let Some(ref pack_n) = self.own_anim_pack {
                     self.anim_yaw_offset =
@@ -2887,7 +2840,7 @@ impl MdlPreview {
             egui::pos2(gizmo_rect.center().x, shake_model_btn_rect.bottom() + 14.0),
             Vec2::new(118.0, 22.0),
         );
-        // Bottom-right vertical square stack: Música -> Foco/Luz -> Rotar -> Ampliar/Ojo
+        // Bottom-right vertical square stack: Foco/Luz -> Rotar -> Ampliar/Ojo
         let corner_btn_rect = egui::Rect::from_min_size(
             egui::pos2(rect.right() - 40.0, rect.bottom() - 40.0),
             Vec2::splat(30.0),
@@ -2898,10 +2851,6 @@ impl MdlPreview {
         );
         let light_btn_rect = egui::Rect::from_min_size(
             egui::pos2(rect.right() - 40.0, rot_btn_rect.top() - 36.0),
-            Vec2::splat(30.0),
-        );
-        let music_btn_rect = egui::Rect::from_min_size(
-            egui::pos2(rect.right() - 40.0, light_btn_rect.top() - 36.0),
             Vec2::splat(30.0),
         );
 
@@ -2937,14 +2886,6 @@ impl MdlPreview {
             None
         };
         let show_right_stack = show_overlay && rect.width() > 90.0 && rect.height() > 195.0;
-        let music_btn_resp = if show_right_stack && has_biped {
-            Some(
-                ui.interact(music_btn_rect, ui.id().with("mdl_music_btn"), Sense::click())
-                    .on_hover_text(s.anim_music_toggle_tip),
-            )
-        } else {
-            None
-        };
         let light_btn_resp = if show_right_stack {
             Some(
                 ui.interact(light_btn_rect, ui.id().with("mdl_light_test_btn"), Sense::click())
@@ -2979,9 +2920,9 @@ impl MdlPreview {
             .unwrap_or(false);
 
         // Bottom-left stacked panels (top-to-bottom):
-        // 1) Eyes controls & Emotion presets column, 2) Speak text bar, 3) Lights Config (when lightbulb toggled) or Animations (Dances 1..12 | Native Source)
+        // 1) Eyes controls & Emotion presets column, 2) Speak text bar, 3) Lights Config (when lightbulb toggled) or Native Source Animations
         if show_overlay
-            && (has_biped || has_faceposer || has_eyeballs_ui || has_native_anims || self.show_lights_panel)
+            && (has_faceposer || has_eyeballs_ui || has_native_anims || self.show_lights_panel)
             && rect.height() > 140.0
         {
             let max_bar_w = (rect.width() - 62.0).max(160.0);
@@ -2990,7 +2931,6 @@ impl MdlPreview {
             } else {
                 Color32::from_rgba_unmultiplied(238, 241, 246, 230)
             };
-            let mut clicked_dance: Option<usize> = None;
 
             egui::Area::new(ui.id().with("mdl_dance_bar_area"))
                 .pivot(egui::Align2::LEFT_BOTTOM)
@@ -3147,7 +3087,7 @@ impl MdlPreview {
                                             && ui.input(|i| i.key_pressed(egui::Key::Enter));
                                         if resp.changed() {
                                             self.face_wav_playing = false;
-                                            self.music_player.stop_voice();
+                                            self.voice_player.stop_voice();
                                             let tail: String = self
                                                 .face_speech_text
                                                 .chars()
@@ -3168,7 +3108,7 @@ impl MdlPreview {
                                         }
                                         if ui.button(s.face_speak_btn).clicked() || enter {
                                             self.face_wav_playing = false;
-                                            self.music_player.stop_voice();
+                                            self.voice_player.stop_voice();
                                             let frames = compile_speech_visemes(&self.face_speech_text);
                                             if frames.len() >= 2 {
                                                 self.face_speech_frames = frames;
@@ -3210,7 +3150,7 @@ impl MdlPreview {
                                                     self.face_speech_time = 0.0;
                                                     self.face_wav_playing = false;
                                                     self.face_speech_playing = false;
-                                                    self.music_player.stop_voice();
+                                                    self.voice_player.stop_voice();
                                                 }
                                             }
                                         }
@@ -3223,7 +3163,7 @@ impl MdlPreview {
                                                 if self.face_wav_playing {
                                                     self.face_wav_playing = false;
                                                     self.face_speech_playing = false;
-                                                    self.music_player.stop_voice();
+                                                    self.voice_player.stop_voice();
                                                 } else if let Some(ref bytes) = self.face_wav_bytes {
                                                     if self.face_speech_frames.len() < 2 {
                                                         let (_, frames) = parse_wav_lipsync(bytes);
@@ -3233,7 +3173,7 @@ impl MdlPreview {
                                                     self.face_speech_playing = !self.face_speech_frames.is_empty();
                                                     self.face_wav_playing = true;
                                                     self.face_dirty = true;
-                                                    self.music_player.play_voice_once(bytes.clone());
+                                                    self.voice_player.play_voice_once(bytes.clone());
                                                     ui.ctx().request_repaint();
                                                 }
                                             }
@@ -3406,60 +3346,26 @@ impl MdlPreview {
                                         }
                                     });
                                 });
-                        } else if has_biped || has_native_anims {
-                            if !has_biped && self.anim_tab == AnimTabMode::Dances {
-                                self.anim_tab = AnimTabMode::NativeSource;
-                            }
-                            // Bottom (right above controls hint): [Dance animations 1..12] | [Native Source Game Animations]
+                        } else if has_native_anims {
+                            // Bottom (right above controls hint): Native Source Game Animations
                             egui::Frame::NONE
                                 .fill(panel_fill)
                                 .stroke(Stroke::new(1.0_f32, border_color(dark)))
                                 .corner_radius(CornerRadius::same(5))
                                 .inner_margin(egui::Margin::symmetric(8, 5))
                                 .show(ui, |ui| {
-                                    let anim_box_w = match self.anim_tab {
-                                        AnimTabMode::NativeSource => (max_bar_w * 0.84).clamp(340.0, 680.0),
-                                        AnimTabMode::Dances => max_bar_w,
-                                    };
+                                    let anim_box_w = (max_bar_w * 0.84).clamp(340.0, 680.0);
                                     ui.set_max_width(anim_box_w);
                                     ui.vertical(|ui| {
                                         ui.spacing_mut().item_spacing.y = 4.0;
-                                        ui.horizontal(|ui| {
-                                            ui.spacing_mut().item_spacing.x = 5.0;
-                                            if has_biped {
-                                                if ui.add(segment_button(s.anim_dance_title, self.anim_tab == AnimTabMode::Dances, dark)).clicked() {
-                                                    self.anim_tab = AnimTabMode::Dances;
-                                                }
-                                            }
-                                            if has_native_anims {
-                                                if ui.add(segment_button(s.anim_native_tab, self.anim_tab == AnimTabMode::NativeSource, dark)).clicked() {
-                                                    self.anim_tab = AnimTabMode::NativeSource;
-                                                }
-                                            }
-                                        });
-
-                                        match self.anim_tab {
-                                            AnimTabMode::Dances => {
-                                                let btn_sz = if max_bar_w < 380.0 { 22.0 } else { 26.0 };
-                                                egui::ScrollArea::horizontal()
-                                                    .id_salt("mdl_dance_buttons_hscroll")
-                                                    .max_width((max_bar_w - 16.0).max(120.0))
-                                                    .show(ui, |ui| {
-                                                        ui.horizontal(|ui| {
-                                                            ui.spacing_mut().item_spacing.x = 3.0;
-                                                            for k in 0..12usize {
-                                                                let (r, resp) = ui.allocate_exact_size(Vec2::splat(btn_sz), Sense::click());
-                                                                let active = matches!(self.anim_mode, Some((ak, _)) if ak == k);
-                                                                let tip = dance_anim_meta(k).0;
-                                                                let resp = resp.on_hover_text(tip);
-                                                                if paint_numbered_anim_button(ui.painter(), r, &resp, k + 1, true, active, dark) {
-                                                                    clicked_dance = Some(k);
-                                                                }
-                                                            }
-                                                        });
-                                                    });
-                                            }
-                                            AnimTabMode::NativeSource => {
+                                        ui.label(
+                                            egui::RichText::new(s.anim_native_tab)
+                                                .strong()
+                                                .size(10.5)
+                                                .color(HL_ACCENT),
+                                        );
+                                        {
+                                            {
                                                 let es = lang.resolve() == AppLanguage::Spanish;
                                                 let mut lib_options: Vec<(usize, String)> = Vec::new();
                                                 let offset = if self.own_anim_pack.is_some() {
@@ -3523,11 +3429,6 @@ impl MdlPreview {
                                                     ) && has_seq
                                                     {
                                                         self.native_anim_playing = !self.native_anim_playing;
-                                                        if self.native_anim_playing {
-                                                            self.anim_mode = None;
-                                                            self.music_player.stop();
-                                                            self.active_music_track = None;
-                                                        }
                                                     }
                                                     if ui.add(segment_button("Reset", false, dark)).clicked() {
                                                         self.selected_native_seq = None;
@@ -3571,10 +3472,7 @@ impl MdlPreview {
                                                                         if ui.add(segment_button(clean_n, is_sel, dark)).clicked() {
                                                                             self.selected_native_seq = Some(seq_i);
                                                                             self.native_anim_playing = true;
-                                                                            self.anim_mode = None;
                                                                             self.shake_model_mode = false;
-                                                                            self.music_player.stop();
-                                                                            self.active_music_track = None;
                                                                             self.anim_time = 0.0;
                                                                             self.anim_yaw_offset = pack_n.lib.compute_plus_z_yaw_offset(
                                                                                 seq_i,
@@ -3668,51 +3566,10 @@ impl MdlPreview {
                         }
                     });
                 });
-
-            if let Some(k) = clicked_dance {
-                self.native_anim_playing = false;
-                self.selected_native_seq = None;
-                self.shake_model_mode = false;
-                self.ragdoll_engaged = false;
-                self.ragdoll_sim = None;
-                if let Some(pack_d) = load_embedded_dance_pack(k) {
-                    let (_, cands, _) = dance_anim_meta(k);
-                    let mut vars = pack_d.lib.find_anim_variants(cands);
-                    if vars.is_empty() {
-                        vars = pack_d.lib.playable_anims().into_iter().map(|(i, _)| i).collect();
-                    }
-                    let var_count = vars.len().max(1);
-                    match self.anim_mode {
-                        Some((ak, v)) if ak == k => {
-                            if v + 1 < var_count {
-                                self.anim_mode = Some((k, v + 1));
-                            } else {
-                                self.anim_mode = None;
-                            }
-                        }
-                        _ => {
-                            self.anim_mode = Some((k, 0));
-                        }
-                    }
-                    self.anim_time = 0.0;
-                    self.anim_yaw_offset = 0.0;
-                    if let Some((_, v)) = self.anim_mode {
-                        if let Some(&seq_i) = vars.get(v).or_else(|| vars.first()) {
-                            self.anim_yaw_offset = pack_d.lib.compute_plus_z_yaw_offset(
-                                seq_i,
-                                &pack_d.mdl_bytes,
-                                &pack_d.ani_bytes,
-                            );
-                        }
-                    }
-                    self.skeleton_dirty = true;
-                    ui.ctx().request_repaint();
-                }
-            }
         }
 
         // Surrender text-input focus (e.g. sequence filter or Faceposer speech box) whenever clicking/dragging the 3D viewport
-        // so AWSD/Q/E camera flight stays 100% free during native animations and dances.
+        // so AWSD/Q/E camera flight stays 100% free during native animations.
         if response.clicked()
             || response.drag_started()
             || response.secondary_clicked()
@@ -3740,10 +3597,6 @@ impl MdlPreview {
             || light_btn_resp
                 .as_ref()
                 .map(|l| l.hovered() || l.is_pointer_button_down_on())
-                .unwrap_or(false)
-            || music_btn_resp
-                .as_ref()
-                .map(|mb| mb.hovered() || mb.is_pointer_button_down_on())
                 .unwrap_or(false)
             || shake_model_btn_resp
                 .as_ref()
@@ -3800,7 +3653,6 @@ impl MdlPreview {
                             if let Some((ax, _)) = best {
                                 self.push_bone_undo();
                                 self.bone_drag_axis = Some(ax);
-                                self.anim_mode = None;
                             }
                         }
                     }
@@ -3974,7 +3826,6 @@ impl MdlPreview {
 
         // Gentle physics-test shake applied uniformly without exaggerated flailing
         if dragging_model {
-            self.anim_mode = None;
             let delta = response.drag_delta();
             let right = self.rotation.conjugate() * Vec3::X;
             let up = self.rotation.conjugate() * Vec3::Y;
@@ -4098,48 +3949,9 @@ impl MdlPreview {
             return;
         };
 
-        // Music playback synchronization for active dance animation
-        let desired_music = if !self.music_muted {
-            self.anim_mode.map(|(k, _)| k)
-        } else {
-            None
-        };
-        if desired_music != self.active_music_track {
-            match desired_music {
-                Some(k) => self.music_player.play_dance(k),
-                None => self.music_player.stop(),
-            }
-            self.active_music_track = desired_music;
-        }
-
-        // Evaluate active animation: Community Dance (1..12) or Native Source Game Sequence
+        // Evaluate active Native Source Game Sequence
         let mut active_custom_pack: Option<Arc<LoadedAnimPack>> = None;
-        let source_anim_sample = if let Some((a_idx, var_idx)) = self.anim_mode {
-            if has_biped {
-                if let Some(pack_d) = load_embedded_dance_pack(a_idx) {
-                    let (_, cands, _) = dance_anim_meta(a_idx);
-                    let mut vars = pack_d.lib.find_anim_variants(cands);
-                    if vars.is_empty() {
-                        vars = pack_d.lib.playable_anims().into_iter().map(|(i, _)| i).collect();
-                    }
-                    if let Some(&seq_idx) = vars.get(var_idx).or_else(|| vars.first()) {
-                        self.anim_time += dt;
-                        skel_dirty = true;
-                        ui.ctx().request_repaint();
-                        active_custom_pack = Some(pack_d.clone());
-                        pack_d
-                            .lib
-                            .sample(seq_idx, &pack_d.mdl_bytes, &pack_d.ani_bytes, self.anim_time)
-                    } else {
-                        None
-                    }
-                } else {
-                    None
-                }
-            } else {
-                None
-            }
-        } else if let Some(seq_idx) = self.selected_native_seq {
+        let source_anim_sample = if let Some(seq_idx) = self.selected_native_seq {
             let offset = if self.own_anim_pack.is_some() { 1usize } else { 0usize };
             let pack_n = if self.own_anim_pack.is_some() && self.selected_native_lib == 0 {
                 self.own_anim_pack.clone()
@@ -4253,8 +4065,7 @@ impl MdlPreview {
         }
         // Compute dynamic free-physics motion for non-official / unmapped bones (pigtails, hair, skirts, capes)
         let mut free_phys_active = false;
-        let anim_advancing = self.anim_mode.is_some()
-            || (self.selected_native_seq.is_some() && self.native_anim_playing);
+        let anim_advancing = self.selected_native_seq.is_some() && self.native_anim_playing;
         if self.free_bone_physics
             && self.free_bone_angles.len() == model.bones.len()
             && self.free_bone_vels.len() == model.bones.len()
@@ -4660,6 +4471,11 @@ impl MdlPreview {
                 variant_submodels: &var_subs,
                 variant_tex_frames: &var_frames,
                 variant_tex_colors: &var_colors,
+                matcap_preset: self.matcap_preset,
+                cavity_strength: if self.cavity_enabled { 1.0 } else { 0.0 },
+                wire_overlay: self.wire_overlay,
+                xray_enabled: self.xray_enabled,
+                silhouette_outline: self.silhouette_outline,
             };
             render_model_pass_sfm(
                 &render_state.device,
@@ -4887,10 +4703,6 @@ impl MdlPreview {
                 if !self.shake_model_mode {
                     self.ragdoll_sim = None;
                     self.skeleton_dirty = true;
-                } else {
-                    self.anim_mode = None;
-                    self.music_player.stop();
-                    self.active_music_track = None;
                 }
             }
             if paint_skeleton_toggle_button(
@@ -4910,17 +4722,7 @@ impl MdlPreview {
             }
         }
 
-        // Right-side vertical square stack: Música -> Luz/Foco -> Rotar -> Ampliar/Ojo (bottom)
-        if let Some(ref musbtn) = music_btn_resp {
-            if paint_music_icon_button(&vp_painter, music_btn_rect, musbtn, self.music_muted, dark) {
-                self.music_muted = !self.music_muted;
-                if self.music_muted {
-                    self.music_player.stop();
-                    self.active_music_track = None;
-                }
-                ui.ctx().request_repaint();
-            }
-        }
+        // Right-side vertical square stack: Luz/Foco -> Rotar -> Ampliar/Ojo (bottom)
         if let Some(ref lbtn) = light_btn_resp {
             let lights_on = self.show_lights_panel || self.custom_lights_enabled;
             if paint_light_icon_button(&vp_painter, light_btn_rect, lbtn, lights_on, dark) {
@@ -5256,6 +5058,22 @@ impl MdlPreview {
                                     self.shading_mode != ShadingMode::Wireframe,
                                     egui::Checkbox::new(&mut self.backface_culling, s.mdl_backface_cull),
                                 );
+                                ui.checkbox(
+                                    &mut self.cavity_enabled,
+                                    if es_fs { "Cavity C++" } else { "Cavity" },
+                                );
+                                ui.checkbox(
+                                    &mut self.wire_overlay,
+                                    "Wire Overlay",
+                                );
+                                ui.checkbox(
+                                    &mut self.xray_enabled,
+                                    "X-Ray",
+                                );
+                                ui.checkbox(
+                                    &mut self.silhouette_outline,
+                                    if es_fs { "Contorno" } else { "Outline" },
+                                );
                                 ui.add_space(4.0);
                                 ui.horizontal(|ui| {
                                     ui.label(format!("{}:", s.mdl_skin));
@@ -5317,7 +5135,6 @@ impl MdlPreview {
                                         for rot in &mut self.bone_rot_deg {
                                             *rot = [0.0; 3];
                                         }
-                                        self.anim_mode = None;
                                         self.skeleton_dirty = true;
                                     }
                                 });
@@ -5364,7 +5181,6 @@ impl MdlPreview {
                                     self.push_bone_undo();
                                 }
                                 if changed {
-                                    self.anim_mode = None;
                                     self.skeleton_dirty = true;
                                 }
                             }
@@ -5826,216 +5642,26 @@ pub(crate) struct LoadedAnimPack {
     pub lib: StudioAnimLib,
 }
 
-static EMBEDDED_DANCE_CACHE: OnceLock<[OnceLock<Option<Arc<LoadedAnimPack>>>; 12]> = OnceLock::new();
-
-fn dance_anim_meta(idx: usize) -> (&'static str, &'static [&'static str], u32) {
-    match idx {
-        0 => ("Baile #1: California Girls (2844077664)", &["@_party_hips", "party_hips"], 125),
-        1 => ("Baile #2: Survivor Gangnam Style (2672413533)", &["@Heal_Self_Standing", "Heal_Self_Standing"], 132),
-        2 => ("Baile #3: Shigure UI Healing (3277974579)", &["Heal_Self_Standing_06", "@Heal_Self_Standing_06", "Heal_Self_Crouching"], 132),
-        3 => ("Baile #4: Macarena Dance (3671852659)", &["@Heal_Self_Standing", "Heal_Self_Standing"], 103),
-        4 => ("Baile #5: Doodle Dance (3366558804)", &["@Heal_Self_Standing_06", "Heal_Self_Standing"], 128),
-        5 => ("Baile #6: Party Hips (2267954152)", &["@_party_hips", "party_hips"], 122),
-        6 => ("Baile #7: I Can't Wait feat. GUMI (3645723435)", &["Heal_Self_Standing_06", "@Heal_Self_Standing_06", "Heal_Self_Standing"], 130),
-        7 => ("Baile #8: Spiderman Kulikitaka (3781923935)", &["@Heal_Self_Standing_06", "Heal_Self_Standing"], 140),
-        8 => ("Baile #9: Break Dancing (2865045172)", &["Heal_Self_Standing_06", "@Heal_Self_Standing_06", "Heal_Self_Crouching"], 124),
-        9 => ("Baile #10: Code-Red Dance (2997286324)", &["Heal_Standing", "@Heal_Standing"], 126),
-        10 => ("Baile #11: Deltarune Tenna Dance (3723887424)", &["Heal_Standing", "@Heal_Standing"], 134),
-        _ => ("Baile #12: Troleo Kronk (3815598170)", &["@Heal_Self_Standing_06", "Heal_Self_Standing"], 130),
-    }
-}
-
-fn load_embedded_dance_pack(idx: usize) -> Option<Arc<LoadedAnimPack>> {
-    if idx >= 12 {
-        return None;
-    }
-    let slots = EMBEDDED_DANCE_CACHE.get_or_init(|| std::array::from_fn(|_| OnceLock::new()));
-    slots[idx]
-        .get_or_init(|| {
-            let (mdl_bytes, ani_bytes): (&[u8], &[u8]) = match idx {
-                0 => (
-                    include_bytes!("../../../assets/dances/01/anim.mdl"),
-                    include_bytes!("../../../assets/dances/01/anim.ani"),
-                ),
-                1 => (
-                    include_bytes!("../../../assets/dances/02/anim.mdl"),
-                    include_bytes!("../../../assets/dances/02/anim.ani"),
-                ),
-                2 => (
-                    include_bytes!("../../../assets/dances/03/anim.mdl"),
-                    include_bytes!("../../../assets/dances/03/anim.ani"),
-                ),
-                3 => (
-                    include_bytes!("../../../assets/dances/04/anim.mdl"),
-                    include_bytes!("../../../assets/dances/04/anim.ani"),
-                ),
-                4 => (
-                    include_bytes!("../../../assets/dances/05/anim.mdl"),
-                    include_bytes!("../../../assets/dances/05/anim.ani"),
-                ),
-                5 => (include_bytes!("../../../assets/dances/06/anim.mdl"), &[]),
-                6 => (
-                    include_bytes!("../../../assets/dances/07/anim.mdl"),
-                    include_bytes!("../../../assets/dances/07/anim.ani"),
-                ),
-                7 => (
-                    include_bytes!("../../../assets/dances/08/anim.mdl"),
-                    include_bytes!("../../../assets/dances/08/anim.ani"),
-                ),
-                8 => (
-                    include_bytes!("../../../assets/dances/09/anim.mdl"),
-                    include_bytes!("../../../assets/dances/09/anim.ani"),
-                ),
-                9 => (
-                    include_bytes!("../../../assets/dances/10/anim.mdl"),
-                    include_bytes!("../../../assets/dances/10/anim.ani"),
-                ),
-                10 => (
-                    include_bytes!("../../../assets/dances/11/anim.mdl"),
-                    include_bytes!("../../../assets/dances/11/anim.ani"),
-                ),
-                _ => (
-                    include_bytes!("../../../assets/dances/12/anim.mdl"),
-                    include_bytes!("../../../assets/dances/12/anim.ani"),
-                ),
-            };
-            let lib = StudioAnimLib::parse(mdl_bytes).ok()?;
-            Some(Arc::new(LoadedAnimPack {
-                mdl_bytes: mdl_bytes.to_vec(),
-                ani_bytes: ani_bytes.to_vec(),
-                lib,
-            }))
-        })
-        .clone()
-}
-
-fn embedded_dance_wav(idx: usize) -> Option<&'static [u8]> {
-    match idx {
-        2 => Some(include_bytes!("../../../assets/dances/03/music.wav")),
-        4 => Some(include_bytes!("../../../assets/dances/05/music.wav")),
-        6 => Some(include_bytes!("../../../assets/dances/07/music.wav")),
-        7 => Some(include_bytes!("../../../assets/dances/08/music.wav")),
-        8 => Some(include_bytes!("../../../assets/dances/09/music.wav")),
-        9 => Some(include_bytes!("../../../assets/dances/10/music.wav")),
-        10 => Some(include_bytes!("../../../assets/dances/11/music.wav")),
-        11 => Some(include_bytes!("../../../assets/dances/12/music.wav")),
-        _ => None,
-    }
-}
-
-/// Synthesizes a clean multi-voice musical WAV loop for dances without an embedded VPK track.
-fn synth_dance_music_wav(idx: usize) -> Vec<u8> {
-    let sr = 22050u32;
-    let bpm: u32 = dance_anim_meta(idx).2;
-    let beat_sec = 60.0 / (bpm as f32);
-    let bars = 4.0f32;
-    let total_secs = (beat_sec * 4.0 * bars).clamp(4.0, 12.0);
-    let total_samples = (sr as f32 * total_secs) as usize;
-
-    let scales_dance: &[[f32; 4]] = &[
-        [261.63, 329.63, 392.00, 523.25], // C major pop
-        [293.66, 349.23, 440.00, 587.33], // D minor driving
-        [220.00, 261.63, 329.63, 440.00], // A minor electro
-        [246.94, 311.13, 369.99, 493.88], // B groove
-        [349.23, 440.00, 523.25, 698.46], // F bright
-        [196.00, 246.94, 293.66, 392.00], // G funk
-    ];
-    let notes = scales_dance[idx % scales_dance.len()];
-    let prog = [0usize, 2, 1, 3];
-
-    let mut pcm = Vec::<i16>::with_capacity(total_samples);
-    for s in 0..total_samples {
-        let t = s as f32 / sr as f32;
-        let beat_f = t / beat_sec;
-        let step = (beat_f * 2.0) as usize;
-        let step_frac = (beat_f * 2.0).fract();
-        let beat_frac = beat_f.fract();
-
-        let kick_env = (-beat_frac * 22.0).exp();
-        let kick_freq = 48.0 + 95.0 * (-beat_frac * 38.0).exp();
-        let kick = (2.0 * std::f32::consts::PI * kick_freq * t).sin() * kick_env * 0.42;
-
-        let chord_root = notes[prog[(step / 4) % prog.len()]] * 0.5;
-        let bass_env = (-step_frac * 4.5).exp();
-        let bass = (2.0 * std::f32::consts::PI * chord_root * t).sin() * bass_env * 0.24;
-
-        let mel_freq = notes[(step + idx) % notes.len()];
-        let mel_env = (step_frac * 18.0).min(1.0) * (-step_frac * 5.2).exp();
-        let mel_raw = (2.0 * std::f32::consts::PI * mel_freq * t).sin()
-            + 0.35 * (2.0 * std::f32::consts::PI * mel_freq * 2.0 * t).sin();
-        let lead = mel_raw * mel_env * 0.19;
-
-        let mut v = kick + bass + lead;
-        let fade_n = 400usize;
-        if s < fade_n {
-            v *= s as f32 / fade_n as f32;
-        } else if s + fade_n > total_samples {
-            v *= (total_samples - s) as f32 / fade_n as f32;
-        }
-        pcm.push((v.clamp(-0.95, 0.95) * i16::MAX as f32 * 0.65) as i16);
-    }
-
-    let data_bytes = (pcm.len() * 2) as u32;
-    let mut wav = Vec::with_capacity(44 + data_bytes as usize);
-    wav.extend_from_slice(b"RIFF");
-    wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
-    wav.extend_from_slice(b"WAVE");
-    wav.extend_from_slice(b"fmt ");
-    wav.extend_from_slice(&16u32.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&1u16.to_le_bytes());
-    wav.extend_from_slice(&sr.to_le_bytes());
-    wav.extend_from_slice(&(sr * 2).to_le_bytes());
-    wav.extend_from_slice(&2u16.to_le_bytes());
-    wav.extend_from_slice(&16u16.to_le_bytes());
-    wav.extend_from_slice(b"data");
-    wav.extend_from_slice(&data_bytes.to_le_bytes());
-    for sample in pcm {
-        wav.extend_from_slice(&sample.to_le_bytes());
-    }
-    wav
-}
-
-enum MusicCmd {
-    PlayLoop(Vec<u8>),
+enum VoiceCmd {
     PlayVoiceOnce(Vec<u8>),
     StopVoice,
-    Stop,
     Quit,
 }
 
-struct DanceMusicPlayer {
-    tx: std::sync::mpsc::Sender<MusicCmd>,
+struct VoiceAudioPlayer {
+    tx: std::sync::mpsc::Sender<VoiceCmd>,
 }
 
-impl DanceMusicPlayer {
+impl VoiceAudioPlayer {
     fn new() -> Self {
-        let (tx, rx) = std::sync::mpsc::channel::<MusicCmd>();
+        let (tx, rx) = std::sync::mpsc::channel::<VoiceCmd>();
         std::thread::spawn(move || {
-            use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink, Source};
+            use rodio::{Decoder, OutputStream, OutputStreamHandle, Sink};
             let mut output: Option<(OutputStream, OutputStreamHandle)> = None;
-            let mut sink: Option<Sink> = None;
             let mut voice_sink: Option<Sink> = None;
             loop {
                 match rx.recv() {
-                    Ok(MusicCmd::PlayLoop(bytes)) => {
-                        if let Some(s) = sink.take() {
-                            s.stop();
-                        }
-                        if output.is_none() {
-                            output = OutputStream::try_default().ok();
-                        }
-                        if let Some((_, ref handle)) = output {
-                            if let Ok(new_sink) = Sink::try_new(handle) {
-                                new_sink.set_volume(0.55);
-                                if let Ok(dec) = Decoder::new(std::io::Cursor::new(bytes)) {
-                                    new_sink.append(dec.repeat_infinite());
-                                    sink = Some(new_sink);
-                                }
-                            }
-                        }
-                    }
-                    Ok(MusicCmd::PlayVoiceOnce(bytes)) => {
+                    Ok(VoiceCmd::PlayVoiceOnce(bytes)) => {
                         if let Some(vs) = voice_sink.take() {
                             vs.stop();
                         }
@@ -6052,20 +5678,12 @@ impl DanceMusicPlayer {
                             }
                         }
                     }
-                    Ok(MusicCmd::StopVoice) => {
+                    Ok(VoiceCmd::StopVoice) => {
                         if let Some(vs) = voice_sink.take() {
                             vs.stop();
                         }
                     }
-                    Ok(MusicCmd::Stop) => {
-                        if let Some(s) = sink.take() {
-                            s.stop();
-                        }
-                    }
-                    Ok(MusicCmd::Quit) | Err(_) => {
-                        if let Some(s) = sink.take() {
-                            s.stop();
-                        }
+                    Ok(VoiceCmd::Quit) | Err(_) => {
                         if let Some(vs) = voice_sink.take() {
                             vs.stop();
                         }
@@ -6077,29 +5695,18 @@ impl DanceMusicPlayer {
         Self { tx }
     }
 
-    fn play_dance(&self, idx: usize) {
-        let bytes = embedded_dance_wav(idx)
-            .map(|b| b.to_vec())
-            .unwrap_or_else(|| synth_dance_music_wav(idx));
-        let _ = self.tx.send(MusicCmd::PlayLoop(bytes));
-    }
-
     fn play_voice_once(&self, bytes: Vec<u8>) {
-        let _ = self.tx.send(MusicCmd::PlayVoiceOnce(bytes));
+        let _ = self.tx.send(VoiceCmd::PlayVoiceOnce(bytes));
     }
 
     fn stop_voice(&self) {
-        let _ = self.tx.send(MusicCmd::StopVoice);
-    }
-
-    fn stop(&self) {
-        let _ = self.tx.send(MusicCmd::Stop);
+        let _ = self.tx.send(VoiceCmd::StopVoice);
     }
 }
 
-impl Drop for DanceMusicPlayer {
+impl Drop for VoiceAudioPlayer {
     fn drop(&mut self) {
-        let _ = self.tx.send(MusicCmd::Quit);
+        let _ = self.tx.send(VoiceCmd::Quit);
     }
 }
 
@@ -6119,44 +5726,16 @@ fn mat3_yup_from_pose_to_bone(ptb: [[f32; 4]; 3]) -> Mat3 {
     Mat3::from_cols(c0, c1, c2)
 }
 
-/// Closest points between two 3D line segments `p0..p1` and `q0..q1` (Ericson Real-Time Collision Detection).
+/// Closest points between two 3D line segments `p0..p1` and `q0..q1` via C++17 `ts_closest_pts_seg_seg`.
 #[allow(dead_code)]
 fn closest_pts_seg_seg(p0: Vec3, p1: Vec3, q0: Vec3, q1: Vec3) -> (f32, f32, Vec3, Vec3) {
-    let d1 = p1 - p0;
-    let d2 = q1 - q0;
-    let r = p0 - q0;
-    let a = d1.dot(d1);
-    let e = d2.dot(d2);
-    let f = d2.dot(r);
-
-    let (s, t) = if a <= 1e-6 && e <= 1e-6 {
-        (0.0, 0.0)
-    } else if a <= 1e-6 {
-        (0.0, (f / e).clamp(0.0, 1.0))
-    } else {
-        let c = d1.dot(r);
-        if e <= 1e-6 {
-            ((-c / a).clamp(0.0, 1.0), 0.0)
-        } else {
-            let b = d1.dot(d2);
-            let denom = a * e - b * b;
-            let mut s_val = if denom != 0.0 {
-                ((b * f - c * e) / denom).clamp(0.0, 1.0)
-            } else {
-                0.0
-            };
-            let mut t_val = (b * s_val + f) / e;
-            if t_val < 0.0 {
-                t_val = 0.0;
-                s_val = (-c / a).clamp(0.0, 1.0);
-            } else if t_val > 1.0 {
-                t_val = 1.0;
-                s_val = ((b - c) / a).clamp(0.0, 1.0);
-            }
-            (s_val, t_val)
-        }
-    };
-    (s, t, p0 + d1 * s, q0 + d2 * t)
+    let (s, t, pa, pb) = vpkedit_core::cpp_bridge::closest_pts_seg_seg(
+        p0.to_array(),
+        p1.to_array(),
+        q0.to_array(),
+        q1.to_array(),
+    );
+    (s, t, Vec3::from_array(pa), Vec3::from_array(pb))
 }
 
 /// Real-time GMod-style damped substepped PBD floor ragdoll simulator: drops cleanly onto
@@ -6511,212 +6090,53 @@ impl FloorRagdollSim {
     }
 
     fn step(&mut self, dt: f32, grabbed: Option<(usize, Vec3)>, bones: &[vpkedit_core::mdl::MdlBone]) {
-        let dt = dt.clamp(0.002, 0.030);
-        const SUBSTEPS: usize = 8;
-        let sub_dt = dt / (SUBSTEPS as f32);
-        let grav = Vec3::new(0.0, -600.0, 0.0);
         let nb = self.pos.len();
-        let mut pre_pos = vec![Vec3::ZERO; nb];
+        if nb == 0 {
+            return;
+        }
+        let mut pos_flat = vec![0.0f32; nb * 3];
+        let mut vel_flat = vec![0.0f32; nb * 3];
+        let mut is_sim_u8 = vec![0u8; nb];
+        let mut frozen_u8 = vec![0u8; nb];
+        for i in 0..nb {
+            pos_flat[i * 3..i * 3 + 3].copy_from_slice(&self.pos[i].to_array());
+            vel_flat[i * 3..i * 3 + 3].copy_from_slice(&self.vel[i].to_array());
+            is_sim_u8[i] = u8::from(self.is_sim[i]);
+            frozen_u8[i] = u8::from(self.frozen[i]);
+        }
+        let c_ab: Vec<[u32; 2]> = self.constraints.iter().map(|&(a, b, _, _)| [a as u32, b as u32]).collect();
+        let c_pm: Vec<[f32; 2]> = self.constraints.iter().map(|&(_, _, r, s)| [r, s]).collect();
+        let m_ab: Vec<[u32; 2]> = self.min_constraints.iter().map(|&(a, b, _, _)| [a as u32, b as u32]).collect();
+        let m_pm: Vec<[f32; 2]> = self.min_constraints.iter().map(|&(_, _, r, s)| [r, s]).collect();
+        let cone_gpc: Vec<[u32; 3]> = self.cone_limits.iter().map(|&(gp, p, c, _)| [gp as u32, p as u32, c as u32]).collect();
+        let cone_cos: Vec<f32> = self.cone_limits.iter().map(|&(_, _, _, cm)| cm).collect();
+        let col_ab: Vec<[u32; 2]> = self.colliders.iter().map(|&(a, b, _, _)| [a as u32, b as u32]).collect();
+        let pair_ij: Vec<[u32; 2]> = self.collider_pairs.iter().map(|&(i, j, _)| [i as u32, j as u32]).collect();
+        let pair_md: Vec<f32> = self.collider_pairs.iter().map(|&(_, _, d)| d).collect();
 
-        for sub in 0..SUBSTEPS {
-            for i in 0..nb {
-                pre_pos[i] = self.pos[i];
-                if !self.is_sim[i] || self.frozen[i] {
-                    self.vel[i] = Vec3::ZERO;
-                    continue;
-                }
-                let is_grabbed = grabbed.map(|(g, _)| g == i).unwrap_or(false);
-                if is_grabbed {
-                    continue;
-                }
-                let floor_surface = self.floor_y + self.bone_radius[i];
-                let on_floor = self.pos[i].y <= floor_surface + 0.30;
-                if on_floor && grabbed.is_none() && self.vel[i].length_squared() < 9.0 {
-                    // Dead-still lifeless sleep on the floor
-                    self.vel[i] = Vec3::ZERO;
-                    continue;
-                }
-                let air_drag = (1.0 - 0.65 * sub_dt).clamp(0.5, 1.0);
-                self.vel[i] = (self.vel[i] + grav * sub_dt) * air_drag;
-                if on_floor {
-                    self.vel[i].x *= 0.68;
-                    self.vel[i].z *= 0.68;
-                    if self.vel[i].y < 0.0 {
-                        self.vel[i].y = 0.0;
-                    }
-                }
-                self.vel[i] = self.vel[i].clamp_length_max(650.0);
-                self.pos[i] += self.vel[i] * sub_dt;
-                if self.pos[i].y < floor_surface {
-                    self.pos[i].y = floor_surface;
-                }
-            }
+        vpkedit_core::cpp_bridge::step_floor_ragdoll_substeps(
+            dt,
+            self.floor_y,
+            grabbed.map(|(g, p)| (g, p.to_array())),
+            &mut pos_flat,
+            &mut vel_flat,
+            &is_sim_u8,
+            &frozen_u8,
+            &self.bone_radius,
+            &c_ab,
+            &c_pm,
+            &m_ab,
+            &m_pm,
+            &cone_gpc,
+            &cone_cos,
+            &col_ab,
+            &pair_ij,
+            &pair_md,
+        );
 
-            if let Some((g_bi, mut target_p)) = grabbed {
-                if g_bi < nb {
-                    target_p.y = target_p.y.max(self.floor_y + self.bone_radius[g_bi]);
-                    let alpha = (0.35 + 0.15 * (sub as f32 / SUBSTEPS as f32)).min(0.65);
-                    self.pos[g_bi] = self.pos[g_bi].lerp(target_p, alpha);
-                }
-            }
-
-            for iter in 0..4 {
-                for &(a, b, rest, stiff) in &self.constraints {
-                    let delta = self.pos[b] - self.pos[a];
-                    let d = delta.length();
-                    if d > 1e-4 {
-                        let diff = ((d - rest) / d) * stiff;
-                        let a_pin = self.frozen[a] || grabbed.map(|(g, _)| g == a).unwrap_or(false);
-                        let b_pin = self.frozen[b] || grabbed.map(|(g, _)| g == b).unwrap_or(false);
-                        match (a_pin, b_pin) {
-                            (true, true) => {}
-                            (true, false) => self.pos[b] -= delta * (diff * 0.90),
-                            (false, true) => self.pos[a] += delta * (diff * 0.90),
-                            (false, false) => {
-                                let corr = delta * (diff * 0.48);
-                                self.pos[a] += corr;
-                                self.pos[b] -= corr;
-                            }
-                        }
-                    }
-                }
-
-                for &(a, b, min_len, stiff) in &self.min_constraints {
-                    let delta = self.pos[b] - self.pos[a];
-                    let d = delta.length();
-                    if d > 1e-4 && d < min_len {
-                        let diff = ((min_len - d) / d) * stiff;
-                        let a_pin = self.frozen[a] || grabbed.map(|(g, _)| g == a).unwrap_or(false);
-                        let b_pin = self.frozen[b] || grabbed.map(|(g, _)| g == b).unwrap_or(false);
-                        match (a_pin, b_pin) {
-                            (true, true) => {}
-                            (true, false) => self.pos[b] += delta * (diff * 0.90),
-                            (false, true) => self.pos[a] -= delta * (diff * 0.90),
-                            (false, false) => {
-                                let corr = delta * (diff * 0.50);
-                                self.pos[a] -= corr;
-                                self.pos[b] += corr;
-                            }
-                        }
-                    }
-                }
-
-                // Soft anti-foldback angle constraint (skipped for joints resting settled on floor)
-                if iter == 2 {
-                    for &(gp, p, c, cos_max) in &self.cone_limits {
-                        let p_floor = self.pos[p].y <= self.floor_y + self.bone_radius[p] + 0.30;
-                        let c_floor = self.pos[c].y <= self.floor_y + self.bone_radius[c] + 0.30;
-                        if p_floor && c_floor && grabbed.is_none() {
-                            continue;
-                        }
-                        let parent_dir = (self.pos[p] - self.pos[gp]).normalize_or_zero();
-                        let seg = self.pos[c] - self.pos[p];
-                        let seg_len = seg.length();
-                        if parent_dir.length_squared() > 0.5 && seg_len > 0.25 {
-                            let cur_dir = seg / seg_len;
-                            let dot = cur_dir.dot(parent_dir);
-                            if dot < cos_max {
-                                let ortho = (cur_dir - parent_dir * dot).normalize_or(Vec3::X);
-                                let sin_max = (1.0 - cos_max * cos_max).max(0.0).sqrt();
-                                let clamped_dir = (parent_dir * cos_max + ortho * sin_max).normalize();
-                                let desired = self.pos[p] + clamped_dir * seg_len;
-                                let c_pin = self.frozen[c] || grabbed.map(|(g, _)| g == c).unwrap_or(false);
-                                if !c_pin {
-                                    self.pos[c] = self.pos[c].lerp(desired, 0.08);
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Solid capsule self-collision so arms, torso, legs & head never pass through each other
-                if iter == 1 || iter == 3 {
-                    for &(ci, cj, min_d) in &self.collider_pairs {
-                        let (a1, a2, _, _) = self.colliders[ci];
-                        let (b1, b2, _, _) = self.colliders[cj];
-                        let (s, t, pa, pb) = closest_pts_seg_seg(
-                            self.pos[a1],
-                            self.pos[a2],
-                            self.pos[b1],
-                            self.pos[b2],
-                        );
-                        let sep = pa - pb;
-                        let dist2 = sep.length_squared();
-                        if dist2 < min_d * min_d {
-                            let dist = dist2.sqrt();
-                            let nrm = if dist > 1e-4 {
-                                sep / dist
-                            } else {
-                                Vec3::Y
-                            };
-                            let pen = (min_d - dist) * 0.60;
-                            let a_pin = self.frozen[a1]
-                                || self.frozen[a2]
-                                || grabbed.map(|(g, _)| g == a1 || g == a2).unwrap_or(false);
-                            let b_pin = self.frozen[b1]
-                                || self.frozen[b2]
-                                || grabbed.map(|(g, _)| g == b1 || g == b2).unwrap_or(false);
-                            let (wa, wb) = match (a_pin, b_pin) {
-                                (true, true) => (0.0, 0.0),
-                                (true, false) => (0.0, 1.0),
-                                (false, true) => (1.0, 0.0),
-                                (false, false) => (0.5, 0.5),
-                            };
-                            if wa > 0.0 {
-                                let push_a = nrm * (pen * wa);
-                                if a1 == a2 {
-                                    self.pos[a1] += push_a;
-                                } else {
-                                    self.pos[a1] += push_a * (1.0 - s);
-                                    self.pos[a2] += push_a * s;
-                                }
-                            }
-                            if wb > 0.0 {
-                                let push_b = -nrm * (pen * wb);
-                                if b1 == b2 {
-                                    self.pos[b1] += push_b;
-                                } else {
-                                    self.pos[b1] += push_b * (1.0 - t);
-                                    self.pos[b2] += push_b * t;
-                                }
-                            }
-                        }
-                    }
-                }
-
-                for i in 0..nb {
-                    if self.is_sim[i] && !self.frozen[i] {
-                        let floor_surface = self.floor_y + self.bone_radius[i];
-                        if self.pos[i].y < floor_surface {
-                            self.pos[i].y = floor_surface;
-                        }
-                    }
-                }
-            }
-
-            // Clean XPBD damped velocity with floor sleep threshold (zero micro-jitter / trembling)
-            for i in 0..nb {
-                if !self.is_sim[i] || self.frozen[i] {
-                    self.vel[i] = Vec3::ZERO;
-                    continue;
-                }
-                let raw_v = (self.pos[i] - pre_pos[i]) / sub_dt;
-                let floor_surface = self.floor_y + self.bone_radius[i];
-                let mut v = raw_v.clamp_length_max(420.0) * 0.96;
-                if self.pos[i].y <= floor_surface + 0.30 {
-                    v.x *= 0.68;
-                    v.z *= 0.68;
-                    if v.y > 0.0 && v.y < 20.0 {
-                        v.y = 0.0;
-                    }
-                    if grabbed.is_none() && v.length() < 6.0 {
-                        v = Vec3::ZERO;
-                    }
-                } else if grabbed.is_none() && v.length() < 1.5 {
-                    v = Vec3::ZERO;
-                }
-                self.vel[i] = v;
-            }
+        for i in 0..nb {
+            self.pos[i] = Vec3::from_array([pos_flat[i * 3], pos_flat[i * 3 + 1], pos_flat[i * 3 + 2]]);
+            self.vel[i] = Vec3::from_array([vel_flat[i * 3], vel_flat[i * 3 + 1], vel_flat[i * 3 + 2]]);
         }
 
         // Propagate positions cleanly to non-simulated detail/finger/jiggle bones
@@ -6781,101 +6201,6 @@ impl FloorRagdollSim {
         }
         out
     }
-}
-
-fn paint_numbered_anim_button(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    resp: &egui::Response,
-    num: usize,
-    is_dance: bool,
-    active: bool,
-    dark: bool,
-) -> bool {
-    let hot = resp.hovered() || resp.is_pointer_button_down_on();
-    let accent = if is_dance {
-        Color32::from_rgb(111, 179, 235)
-    } else {
-        HL_ACCENT
-    };
-    let bg = if active {
-        if is_dance {
-            Color32::from_rgba_unmultiplied(28, 52, 76, 238)
-        } else {
-            Color32::from_rgba_unmultiplied(68, 52, 24, 238)
-        }
-    } else if hot {
-        if dark {
-            Color32::from_rgba_unmultiplied(54, 62, 74, 235)
-        } else {
-            Color32::from_rgba_unmultiplied(222, 228, 238, 240)
-        }
-    } else if dark {
-        Color32::from_rgba_unmultiplied(26, 29, 35, 215)
-    } else {
-        Color32::from_rgba_unmultiplied(238, 241, 246, 225)
-    };
-    let stroke_col = if active || hot { accent } else { border_color(dark) };
-    let fg = if active { accent } else { text_primary(dark) };
-    painter.rect_filled(rect, CornerRadius::same(4), bg);
-    painter.rect_stroke(
-        rect,
-        CornerRadius::same(4),
-        Stroke::new(if active { 1.4_f32 } else { 1.0_f32 }, stroke_col),
-        egui::StrokeKind::Inside,
-    );
-    painter.text(
-        rect.center(),
-        egui::Align2::CENTER_CENTER,
-        format!("{num}"),
-        egui::FontId::proportional(13.0),
-        fg,
-    );
-    resp.clicked()
-}
-
-fn paint_music_icon_button(
-    painter: &egui::Painter,
-    rect: egui::Rect,
-    resp: &egui::Response,
-    muted: bool,
-    dark: bool,
-) -> bool {
-    let hot = resp.hovered() || resp.is_pointer_button_down_on();
-    let active = !muted;
-    let bg = if active {
-        Color32::from_rgba_unmultiplied(68, 52, 24, 232)
-    } else if hot {
-        if dark {
-            Color32::from_rgba_unmultiplied(54, 62, 74, 235)
-        } else {
-            Color32::from_rgba_unmultiplied(222, 228, 238, 240)
-        }
-    } else if dark {
-        Color32::from_rgba_unmultiplied(26, 29, 35, 215)
-    } else {
-        Color32::from_rgba_unmultiplied(238, 241, 246, 225)
-    };
-    let stroke_col = if active || hot { HL_ACCENT } else { border_color(dark) };
-    let fg = if muted { text_muted(dark) } else { HL_ACCENT };
-    painter.rect_filled(rect, CornerRadius::same(4), bg);
-    painter.rect_stroke(rect, CornerRadius::same(4), Stroke::new(1.0_f32, stroke_col), egui::StrokeKind::Inside);
-
-    // Musical beamed note icon inside the square
-    let c = rect.center();
-    let st = Stroke::new(1.8_f32, fg);
-    painter.circle_filled(egui::pos2(c.x - 4.0, c.y + 4.5), 2.6, fg);
-    painter.circle_filled(egui::pos2(c.x + 4.0, c.y + 3.0), 2.6, fg);
-    painter.line_segment([egui::pos2(c.x - 2.0, c.y + 4.0), egui::pos2(c.x - 2.0, c.y - 5.0)], st);
-    painter.line_segment([egui::pos2(c.x + 6.0, c.y + 2.5), egui::pos2(c.x + 6.0, c.y - 6.5)], st);
-    painter.line_segment([egui::pos2(c.x - 2.5, c.y - 5.0), egui::pos2(c.x + 6.5, c.y - 6.5)], Stroke::new(2.6_f32, fg));
-    if muted {
-        painter.line_segment(
-            [egui::pos2(rect.left() + 5.0, rect.bottom() - 5.0), egui::pos2(rect.right() - 5.0, rect.top() + 5.0)],
-            Stroke::new(1.8_f32, Color32::from_rgb(232, 86, 86)),
-        );
-    }
-    resp.clicked()
 }
 
 fn paint_light_icon_button(
@@ -7334,6 +6659,11 @@ pub(crate) struct SfmSceneRenderEnv<'a> {
     pub variant_submodels: &'a [usize],
     pub variant_tex_frames: &'a [usize],
     pub variant_tex_colors: &'a [[f32; 3]],
+    pub matcap_preset: WorkbenchMatcap,
+    pub cavity_strength: f32,
+    pub wire_overlay: bool,
+    pub xray_enabled: bool,
+    pub silhouette_outline: bool,
 }
 
 impl Default for SfmSceneRenderEnv<'static> {
@@ -7350,6 +6680,11 @@ impl Default for SfmSceneRenderEnv<'static> {
             variant_submodels: &[],
             variant_tex_frames: &[],
             variant_tex_colors: &[],
+            matcap_preset: WorkbenchMatcap::BlenderClay,
+            cavity_strength: 0.0,
+            wire_overlay: false,
+            xray_enabled: false,
+            silhouette_outline: false,
         }
     }
 }
@@ -7734,18 +7069,18 @@ pub(crate) fn upload_model_to_gpu(
         let offset = (i as f32) * (step * 0.5);
         let is_major = i == 0 || i % 8 == 0;
         let col = if is_major { [0.27, 0.30, 0.36] } else { [0.16, 0.18, 0.22] };
-        grid_verts.push(GpuVertex { pos: [cx - half, floor_y, cz + offset], normal: col, uv: [0.0, 0.0] });
-        grid_verts.push(GpuVertex { pos: [cx + half, floor_y, cz + offset], normal: col, uv: [0.0, 0.0] });
-        grid_verts.push(GpuVertex { pos: [cx + offset, floor_y, cz - half], normal: col, uv: [0.0, 0.0] });
-        grid_verts.push(GpuVertex { pos: [cx + offset, floor_y, cz + half], normal: col, uv: [0.0, 0.0] });
+        grid_verts.push(GpuVertex { pos: [cx - half, floor_y, cz + offset], normal: col, uv: [0.0, 0.0], cavity: 0.0 });
+        grid_verts.push(GpuVertex { pos: [cx + half, floor_y, cz + offset], normal: col, uv: [0.0, 0.0], cavity: 0.0 });
+        grid_verts.push(GpuVertex { pos: [cx + offset, floor_y, cz - half], normal: col, uv: [0.0, 0.0], cavity: 0.0 });
+        grid_verts.push(GpuVertex { pos: [cx + offset, floor_y, cz + half], normal: col, uv: [0.0, 0.0], cavity: 0.0 });
     }
     let axis_len = (extent * 1.4).clamp(24.0, 256.0);
-    grid_verts.push(GpuVertex { pos: [cx, floor_y + 0.01, cz], normal: [0.90, 0.32, 0.32], uv: [0.0, 0.0] });
-    grid_verts.push(GpuVertex { pos: [cx + axis_len, floor_y + 0.01, cz], normal: [0.90, 0.32, 0.32], uv: [0.0, 0.0] });
-    grid_verts.push(GpuVertex { pos: [cx, floor_y + 0.01, cz], normal: [0.30, 0.80, 0.45], uv: [0.0, 0.0] });
-    grid_verts.push(GpuVertex { pos: [cx, floor_y + axis_len, cz], normal: [0.30, 0.80, 0.45], uv: [0.0, 0.0] });
-    grid_verts.push(GpuVertex { pos: [cx, floor_y + 0.01, cz], normal: [0.35, 0.65, 0.95], uv: [0.0, 0.0] });
-    grid_verts.push(GpuVertex { pos: [cx, floor_y + 0.01, cz + axis_len], normal: [0.35, 0.65, 0.95], uv: [0.0, 0.0] });
+    grid_verts.push(GpuVertex { pos: [cx, floor_y + 0.01, cz], normal: [0.90, 0.32, 0.32], uv: [0.0, 0.0], cavity: 0.0 });
+    grid_verts.push(GpuVertex { pos: [cx + axis_len, floor_y + 0.01, cz], normal: [0.90, 0.32, 0.32], uv: [0.0, 0.0], cavity: 0.0 });
+    grid_verts.push(GpuVertex { pos: [cx, floor_y + 0.01, cz], normal: [0.30, 0.80, 0.45], uv: [0.0, 0.0], cavity: 0.0 });
+    grid_verts.push(GpuVertex { pos: [cx, floor_y + axis_len, cz], normal: [0.30, 0.80, 0.45], uv: [0.0, 0.0], cavity: 0.0 });
+    grid_verts.push(GpuVertex { pos: [cx, floor_y + 0.01, cz], normal: [0.35, 0.65, 0.95], uv: [0.0, 0.0], cavity: 0.0 });
+    grid_verts.push(GpuVertex { pos: [cx, floor_y + 0.01, cz + axis_len], normal: [0.35, 0.65, 0.95], uv: [0.0, 0.0], cavity: 0.0 });
     gpu.grid_vertex_count = grid_verts.len() as u32;
     gpu.grid_buf = Some(wgpu::util::DeviceExt::create_buffer_init(
         device,
@@ -7760,12 +7095,12 @@ pub(crate) fn upload_model_to_gpu(
     let sh = (extent * 9.0).clamp(320.0, 2048.0);
     let fy = floor_y - 0.04;
     let stage_verts = [
-        GpuVertex { pos: [cx - sh, fy, cz - sh], normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0] },
-        GpuVertex { pos: [cx - sh, fy, cz + sh], normal: [0.0, 1.0, 0.0], uv: [0.0, 16.0] },
-        GpuVertex { pos: [cx + sh, fy, cz + sh], normal: [0.0, 1.0, 0.0], uv: [16.0, 16.0] },
-        GpuVertex { pos: [cx - sh, fy, cz - sh], normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0] },
-        GpuVertex { pos: [cx + sh, fy, cz + sh], normal: [0.0, 1.0, 0.0], uv: [16.0, 16.0] },
-        GpuVertex { pos: [cx + sh, fy, cz - sh], normal: [0.0, 1.0, 0.0], uv: [16.0, 0.0] },
+        GpuVertex { pos: [cx - sh, fy, cz - sh], normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0], cavity: 0.0 },
+        GpuVertex { pos: [cx - sh, fy, cz + sh], normal: [0.0, 1.0, 0.0], uv: [0.0, 16.0], cavity: 0.0 },
+        GpuVertex { pos: [cx + sh, fy, cz + sh], normal: [0.0, 1.0, 0.0], uv: [16.0, 16.0], cavity: 0.0 },
+        GpuVertex { pos: [cx - sh, fy, cz - sh], normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0], cavity: 0.0 },
+        GpuVertex { pos: [cx + sh, fy, cz + sh], normal: [0.0, 1.0, 0.0], uv: [16.0, 16.0], cavity: 0.0 },
+        GpuVertex { pos: [cx + sh, fy, cz - sh], normal: [0.0, 1.0, 0.0], uv: [16.0, 0.0], cavity: 0.0 },
     ];
     gpu.stage_vertex_count = stage_verts.len() as u32;
     gpu.stage_buf = Some(wgpu::util::DeviceExt::create_buffer_init(
@@ -7777,13 +7112,20 @@ pub(crate) fn upload_model_to_gpu(
         },
     ));
 
+    gpu.cached_cavity = if model.ext.vertex_cavity.len() == model.vertices.len() {
+        model.ext.vertex_cavity.clone()
+    } else {
+        vec![0.0; model.vertices.len()]
+    };
     let verts: Vec<GpuVertex> = model
         .vertices
         .iter()
-        .map(|v| GpuVertex {
+        .enumerate()
+        .map(|(vi, v)| GpuVertex {
             pos: v.pos,
             normal: v.normal,
             uv: v.uv,
+            cavity: gpu.cached_cavity.get(vi).copied().unwrap_or(0.0),
         })
         .collect();
     if verts.is_empty() {
@@ -7914,10 +7256,12 @@ pub(crate) fn update_posed_vertices_on_gpu(
     let Some(ref vbuf) = gpu.vertex_buf else { return };
     let verts: Vec<GpuVertex> = vertices
         .iter()
-        .map(|v| GpuVertex {
+        .enumerate()
+        .map(|(vi, v)| GpuVertex {
             pos: v.pos,
             normal: v.normal,
             uv: v.uv,
+            cavity: gpu.cached_cavity.get(vi).copied().unwrap_or(0.0),
         })
         .collect();
     let byte_len = std::mem::size_of_val(verts.as_slice()) as u64;
@@ -8095,6 +7439,7 @@ pub(crate) fn render_model_pass_sfm(
                     lights_dir,
                     lights_col,
                     mat_tint: [1.0, 1.0, 1.0, 1.0],
+                    workbench: [0.0; 4],
                 };
                 let dyn_offset = slot_idx * gpu.uniform_stride;
                 queue.write_buffer(&gpu.uniform_buf, dyn_offset as u64, bytemuck::bytes_of(&studio_floor_uniforms));
@@ -8124,6 +7469,7 @@ pub(crate) fn render_model_pass_sfm(
                     lights_dir,
                     lights_col,
                     mat_tint: [1.0, 1.0, 1.0, 1.0],
+                    workbench: [0.0; 4],
                 };
                 let dyn_offset = slot_idx * gpu.uniform_stride;
                 queue.write_buffer(&gpu.uniform_buf, dyn_offset as u64, bytemuck::bytes_of(&stage_uniforms));
@@ -8161,6 +7507,7 @@ pub(crate) fn render_model_pass_sfm(
                     lights_dir: [[0.0; 4]; 6],
                     lights_col: [[0.0; 4]; 6],
                     mat_tint: [1.0, 1.0, 1.0, 1.0],
+                    workbench: [0.0; 4],
                 };
                 let dyn_offset = slot_idx * gpu.uniform_stride;
                 queue.write_buffer(&gpu.uniform_buf, dyn_offset as u64, bytemuck::bytes_of(&grid_uniforms));
@@ -8277,6 +7624,7 @@ pub(crate) fn render_model_pass_sfm(
                         lights_dir: [[0.0; 4]; 6],
                         lights_col: [[0.0; 4]; 6],
                         mat_tint: [1.0, 1.0, 1.0, 1.0],
+                        workbench: [0.0; 4],
                     };
                     let dyn_offset = slot_idx * gpu.uniform_stride;
                     queue.write_buffer(&gpu.uniform_buf, dyn_offset as u64, bytemuck::bytes_of(&shadow_uniforms));
@@ -8368,6 +7716,7 @@ pub(crate) fn render_model_pass_sfm(
                     let tint_rgb = tex_idx
                         .and_then(|ti| sfm_env.variant_tex_colors.get(ti).copied())
                         .unwrap_or([1.0, 1.0, 1.0]);
+                    let wb_flags = if sfm_env.silhouette_outline { 2.0 } else { 0.0 };
                     let uniforms = MdlUniforms {
                         mvp: mvp.to_cols_array_2d(),
                         mv: view.to_cols_array_2d(),
@@ -8409,6 +7758,12 @@ pub(crate) fn render_model_pass_sfm(
                             tint_rgb[2],
                             if sp.pulse_pbr { sp.roughness } else { 1.0 },
                         ],
+                        workbench: [
+                            (sfm_env.matcap_preset as u8) as f32,
+                            sfm_env.cavity_strength,
+                            if sfm_env.xray_enabled { 0.44 } else { 1.0 },
+                            wb_flags,
+                        ],
                     };
                     let slot = slot_idx.min(gpu.uniform_slots.saturating_sub(1));
                     let dyn_offset = slot * gpu.uniform_stride;
@@ -8417,7 +7772,7 @@ pub(crate) fn render_model_pass_sfm(
 
                     let pipe = if shading_mode == ShadingMode::Wireframe {
                         &gpu.pipeline_wire
-                    } else if bucket == 2 {
+                    } else if bucket == 2 || sfm_env.xray_enabled {
                         &gpu.pipeline_blend
                     } else if backface_culling {
                         &gpu.pipeline_cull
@@ -8439,6 +7794,19 @@ pub(crate) fn render_model_pass_sfm(
                     } else {
                         rpass.set_index_buffer(sub.tri_index_buf.slice(..), wgpu::IndexFormat::Uint32);
                         rpass.draw_indexed(0..sub.tri_index_count, 0, 0..1);
+                        if sfm_env.wire_overlay {
+                            let mut wire_ovr_u = uniforms;
+                            wire_ovr_u.params[0] = 11.0;
+                            wire_ovr_u.workbench[3] = 1.0;
+                            let ovr_slot = slot_idx.min(gpu.uniform_slots.saturating_sub(1));
+                            let ovr_offset = ovr_slot * gpu.uniform_stride;
+                            queue.write_buffer(&gpu.uniform_buf, ovr_offset as u64, bytemuck::bytes_of(&wire_ovr_u));
+                            slot_idx += 1;
+                            rpass.set_pipeline(&gpu.pipeline_wire);
+                            rpass.set_bind_group(0, &gpu.uniform_bg, &[ovr_offset]);
+                            rpass.set_index_buffer(sub.wire_index_buf.slice(..), wgpu::IndexFormat::Uint32);
+                            rpass.draw_indexed(0..sub.wire_index_count, 0, 0..1);
+                        }
                     }
                 }
             }
@@ -9127,78 +8495,11 @@ fn composite_eyes_shader(
     (out, w, h)
 }
 
-/// Detects where an `EyeRefract` `$Iris` texture transitions radially from its parallax-masked
-/// pupil/iris (`alpha <= 0.16`) into the outer sclera (`alpha >= 0.22`), returning normalized UV radius.
-fn detect_eyerefract_iris_radius(rgba: &[u8], w: usize, h: usize) -> f32 {
-    if w < 8 || h < 8 || rgba.len() < w * h * 4 {
-        return 0.22;
-    }
-    let steps = 28usize;
-    for s in 6..=steps {
-        let r = (s as f32 / 64.0).clamp(0.10, 0.44);
-        let mut a_sum = 0.0f32;
-        for dir in [(1.0f32, 0.0f32), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] {
-            let smp = sample_rgba_bilinear(rgba, w, h, 0.5 + dir.0 * r, 0.5 + dir.1 * r);
-            a_sum += smp[3] / 255.0;
-        }
-        if a_sum * 0.25 >= 0.20 {
-            return r.clamp(0.18, 0.43);
-        }
-    }
-    0.22
-}
-
-/// Fixes L4D2 `EyeRefract` `$Iris` textures whose alpha channel encodes cornea parallax height
-/// (`alpha = 1..2` inside dark pupil & iris, `74..170` outside) so the iris & pupil stay rich and sharp,
-/// and smoothly blends the outer sclera with `$AmbientOcclTexture` without harsh rings or dark grey bands.
+/// Fixes L4D2 `EyeRefract` `$Iris` textures in native C++17 (`ts_composite_eyerefract`) so pupil & iris
+/// remain sharp while smoothly blending outer sclera with optional `$AmbientOcclTexture`.
 fn composite_eyerefract(rgba: &mut [u8], w: usize, h: usize, ao: Option<(&[u8], usize, usize)>) {
-    if w == 0 || h == 0 || rgba.len() < w * h * 4 {
-        return;
-    }
-    let (center_a, border_a, border_luma) = measure_eye_alpha_profile(rgba, w, h);
-    let normal_cutout = center_a > 0.55 && border_a < 0.35;
-    let needs_outer_sclera = !normal_cutout && (center_a + 0.08 < border_a || border_luma < 175.0 || border_a < 0.90);
-    let iris_edge_r = if needs_outer_sclera {
-        detect_eyerefract_iris_radius(rgba, w, h)
-    } else {
-        0.43
-    };
-
-    for y in 0..h {
-        let v = (y as f32 + 0.5) / h as f32;
-        for x in 0..w {
-            let u = (x as f32 + 0.5) / w as f32;
-            let i = (y * w + x) * 4;
-            let ao_tint = if let Some((ao_d, aw, ah)) = ao {
-                let s = sample_rgba_bilinear(ao_d, aw, ah, u, v);
-                let ao_l = (s[0] * 0.299 + s[1] * 0.587 + s[2] * 0.114) / 255.0;
-                // Gentle socket AO modulation so corners have natural depth without dark seams
-                let factor = (0.74 + 0.26 * ao_l).clamp(0.72, 1.0);
-                [235.0 * factor, 231.0 * factor, 227.0 * factor]
-            } else {
-                // Soft radial eyelid AO near UV edges
-                let edge_ao = (1.0 - (((u - 0.5).abs().max((v - 0.5).abs()) - 0.36).max(0.0) * 1.1)).clamp(0.80, 1.0);
-                [235.0 * edge_ao, 231.0 * edge_ao, 227.0 * edge_ao]
-            };
-
-            if normal_cutout {
-                let a = rgba[i + 3] as f32 / 255.0;
-                rgba[i] = (rgba[i] as f32 * a + ao_tint[0] * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
-                rgba[i + 1] = (rgba[i + 1] as f32 * a + ao_tint[1] * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
-                rgba[i + 2] = (rgba[i + 2] as f32 * a + ao_tint[2] * (1.0 - a)).round().clamp(0.0, 255.0) as u8;
-            } else if needs_outer_sclera {
-                // Keep 100% of pupil & iris crisp inside `iris_edge_r`; feather cleanly at the limbal ring
-                // directly into bright shaded sclera so there is no muddy grey band or sudden corner step.
-                let r = ((u - 0.5).powi(2) + (v - 0.5).powi(2)).sqrt();
-                let t = ((r - iris_edge_r) / 0.045).clamp(0.0, 1.0);
-                let sclera_mix = t * t * (3.0 - 2.0 * t);
-                rgba[i] = (rgba[i] as f32 * (1.0 - sclera_mix) + ao_tint[0] * sclera_mix).round().clamp(0.0, 255.0) as u8;
-                rgba[i + 1] = (rgba[i + 1] as f32 * (1.0 - sclera_mix) + ao_tint[1] * sclera_mix).round().clamp(0.0, 255.0) as u8;
-                rgba[i + 2] = (rgba[i + 2] as f32 * (1.0 - sclera_mix) + ao_tint[2] * sclera_mix).round().clamp(0.0, 255.0) as u8;
-            }
-            rgba[i + 3] = 255;
-        }
-    }
+    let ao_mapped = ao.map(|(buf, aw, ah)| (buf, aw as u32, ah as u32));
+    vpkedit_core::cpp_bridge::composite_eyerefract(rgba, w as u32, h as u32, ao_mapped);
 }
 
 fn resolve_fallback_eye_texture(read_fn: &dyn Fn(&str) -> Option<Vec<u8>>) -> ResolvedTexture {
@@ -9549,15 +8850,6 @@ mod tests {
         assert_eq!(rgba[center_i + 2], 95);
         assert_eq!(rgba[center_i + 3], 255);
         assert!(rgba[0] > 175 && rgba[1] > 170 && rgba[2] > 165);
-    }
-
-    #[test]
-    fn dances_03_and_09_and_music_embedded() {
-        for idx in [2usize, 8usize] {
-            let pack = load_embedded_dance_pack(idx).expect("embedded dance pack should parse");
-            assert!(!pack.lib.playable_anims().is_empty());
-            assert!(embedded_dance_wav(idx).is_some(), "music missing for dance {idx}");
-        }
     }
 
     #[test]
@@ -10212,8 +9504,7 @@ fn bone_world_xf(
     (origin, axes)
 }
 
-/// Evaluates full 140-byte MDL v49 jigglebones in parent-to-child hierarchy order, including
-/// yaw/pitch friction & bounce, base spring bounds, and boing oscillations.
+/// Evaluates full 140-byte MDL v49 jigglebones in parent-to-child hierarchy order via C++17 `ts_step_jiggle_bones_v49`.
 #[allow(clippy::too_many_arguments)]
 fn step_jiggle_bones_v49(
     bones: &[vpkedit_core::mdl::MdlBone],
@@ -10239,7 +9530,6 @@ fn step_jiggle_bones_v49(
     let dt = dt.clamp(1.0 / 240.0, 1.0 / 20.0);
     *boing_phase = (*boing_phase + dt) % 1024.0;
 
-    // Order jigglebone evaluation parent -> child so parent inertia cascades naturally.
     let mut order: Vec<(usize, usize)> = Vec::new();
     for (bi, b) in bones.iter().enumerate() {
         if b.jiggle.is_none() {
@@ -10257,112 +9547,56 @@ fn step_jiggle_bones_v49(
     }
     order.sort_unstable();
 
-    let mut active = false;
-    for (_, bi) in order {
-        let Some(jg) = bones[bi].jiggle else { continue };
-        let axes = posed_axes
-            .get(bi)
-            .copied()
-            .unwrap_or([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
-        let ax_x = Vec3::from_array(axes[0]);
-        let ax_y = Vec3::from_array(axes[1]);
-        let parent_coupling = usize::try_from(bones[bi].parent)
-            .ok()
-            .filter(|&pi| pi < n)
-            .map(|pi| [jiggle_vels[pi][0] * 0.22, jiggle_vels[pi][1] * 0.22])
-            .unwrap_or([0.0, 0.0]);
+    let params: Vec<vpkedit_core::cpp_bridge::NativeJiggleBoneParams> = order
+        .into_iter()
+        .filter_map(|(_, bi)| {
+            let jg = bones[bi].jiggle?;
+            Some(vpkedit_core::cpp_bridge::NativeJiggleBoneParams {
+                bone_index: bi as i32,
+                parent_index: bones[bi].parent,
+                flags: jg.flags,
+                length: jg.length,
+                yaw_stiffness: jg.yaw_stiffness,
+                yaw_damping: jg.yaw_damping,
+                pitch_stiffness: jg.pitch_stiffness,
+                pitch_damping: jg.pitch_damping,
+                angle_limit_rad: jg.angle_limit_rad,
+                min_yaw_rad: jg.min_yaw_rad,
+                max_yaw_rad: jg.max_yaw_rad,
+                yaw_friction: jg.yaw_friction,
+                yaw_bounce: jg.yaw_bounce,
+                min_pitch_rad: jg.min_pitch_rad,
+                max_pitch_rad: jg.max_pitch_rad,
+                pitch_friction: jg.pitch_friction,
+                pitch_bounce: jg.pitch_bounce,
+                base_stiffness: jg.base_stiffness,
+                base_damping: jg.base_damping,
+                base_min_left: jg.base_min_left,
+                base_max_left: jg.base_max_left,
+                base_min_up: jg.base_min_up,
+                base_max_up: jg.base_max_up,
+                base_min_forward: jg.base_min_forward,
+                base_max_forward: jg.base_max_forward,
+                boing_impact_speed: jg.boing_impact_speed,
+                boing_damping_rate: jg.boing_damping_rate,
+                boing_frequency: jg.boing_frequency,
+                boing_amplitude: jg.boing_amplitude,
+            })
+        })
+        .collect();
 
-        let yaw_stiff = jg.yaw_stiffness.clamp(12.0, 320.0);
-        let yaw_damp = jg.yaw_damping.clamp(2.5, 28.0);
-        let pitch_stiff = jg.pitch_stiffness.clamp(12.0, 320.0);
-        let pitch_damp = jg.pitch_damping.clamp(2.5, 28.0);
-
-        let inv_len = (18.0 / jg.length.max(2.0)).clamp(0.4, 2.2);
-        let mut drive_yaw = -lin_acc.dot(ax_x) * 0.052 * inv_len + parent_coupling[0];
-        let mut drive_pitch = -lin_acc.dot(ax_y) * 0.052 * inv_len + parent_coupling[1];
-        if jg.is_boing() && lin_acc.length() > jg.boing_impact_speed.max(8.0) {
-            let amp = jg.boing_amplitude.clamp(0.1, 6.0);
-            let freq = jg.boing_frequency.clamp(1.0, 24.0);
-            let wave = (*boing_phase * freq * std::f32::consts::TAU).sin()
-                * (-dt * jg.boing_damping_rate.max(0.5)).exp();
-            drive_yaw += wave * amp * 12.0;
-            drive_pitch += wave * amp * 9.0;
-        }
-
-        let acc_y = drive_yaw - yaw_stiff * jiggle_angles[bi][0] - yaw_damp * jiggle_vels[bi][0];
-        let acc_p = drive_pitch - pitch_stiff * jiggle_angles[bi][1] - pitch_damp * jiggle_vels[bi][1];
-        jiggle_vels[bi][0] += acc_y * dt;
-        jiggle_vels[bi][1] += acc_p * dt;
-        if jg.yaw_friction > 0.001 {
-            let fr = (1.0 - jg.yaw_friction.clamp(0.0, 12.0) * dt).max(0.0);
-            jiggle_vels[bi][0] *= fr;
-        }
-        if jg.pitch_friction > 0.001 {
-            let fr = (1.0 - jg.pitch_friction.clamp(0.0, 12.0) * dt).max(0.0);
-            jiggle_vels[bi][1] *= fr;
-        }
-
-        jiggle_angles[bi][0] += jiggle_vels[bi][0] * dt;
-        jiggle_angles[bi][1] += jiggle_vels[bi][1] * dt;
-
-        let ang_lim = if jg.angle_limit_rad > 0.01 {
-            jg.angle_limit_rad.to_degrees().clamp(4.0, 55.0)
-        } else {
-            28.0
-        };
-        let (ymin, ymax) = if (jg.flags & vpkedit_core::mdl::MdlJiggleBone::FLAG_HAS_YAW_CONSTRAINT) != 0 {
-            (
-                jg.min_yaw_rad.to_degrees().clamp(-ang_lim, -1.0),
-                jg.max_yaw_rad.to_degrees().clamp(1.0, ang_lim),
-            )
-        } else {
-            (-ang_lim, ang_lim)
-        };
-        let (pmin, pmax) = if (jg.flags & vpkedit_core::mdl::MdlJiggleBone::FLAG_HAS_PITCH_CONSTRAINT) != 0 {
-            (
-                jg.min_pitch_rad.to_degrees().clamp(-ang_lim, -1.0),
-                jg.max_pitch_rad.to_degrees().clamp(1.0, ang_lim),
-            )
-        } else {
-            (-ang_lim, ang_lim)
-        };
-
-        let clamped_y = jiggle_angles[bi][0].clamp(ymin, ymax);
-        if (clamped_y - jiggle_angles[bi][0]).abs() > 1e-4 {
-            jiggle_angles[bi][0] = clamped_y;
-            let bounce = jg.yaw_bounce.clamp(0.0, 0.85);
-            jiggle_vels[bi][0] = -jiggle_vels[bi][0] * bounce;
-        }
-        let clamped_p = jiggle_angles[bi][1].clamp(pmin, pmax);
-        if (clamped_p - jiggle_angles[bi][1]).abs() > 1e-4 {
-            jiggle_angles[bi][1] = clamped_p;
-            let bounce = jg.pitch_bounce.clamp(0.0, 0.85);
-            jiggle_vels[bi][1] = -jiggle_vels[bi][1] * bounce;
-        }
-
-        if jg.has_base_spring() {
-            let bstiff = jg.base_stiffness.clamp(12.0, 260.0);
-            let bdamp = jg.base_damping.clamp(2.5, 24.0);
-            let drive_b = [-lin_acc.x * 0.015, -lin_acc.y * 0.015, -lin_acc.z * 0.015];
-            let mins = [jg.base_min_left, jg.base_min_up, jg.base_min_forward];
-            let maxs = [jg.base_max_left, jg.base_max_up, jg.base_max_forward];
-            for k in 0..3 {
-                let ab = drive_b[k] - bstiff * base_offsets[bi][k] - bdamp * base_vels[bi][k];
-                base_vels[bi][k] += ab * dt;
-                base_offsets[bi][k] = (base_offsets[bi][k] + base_vels[bi][k] * dt)
-                    .clamp(mins[k].min(-0.25), maxs[k].max(0.25));
-            }
-        }
-
-        if jiggle_angles[bi][0].abs() > 0.04
-            || jiggle_angles[bi][1].abs() > 0.04
-            || jiggle_vels[bi][0].abs() > 0.08
-            || jiggle_vels[bi][1].abs() > 0.08
-        {
-            active = true;
-        }
-    }
-    active
+    vpkedit_core::cpp_bridge::step_jiggle_bones_v49(
+        &params,
+        n,
+        lin_acc.to_array(),
+        dt,
+        posed_axes,
+        jiggle_angles,
+        jiggle_vels,
+        base_offsets,
+        base_vels,
+        *boing_phase,
+    )
 }
 
 /// Applies MDL v49 `mstudioboneflexdriver_t` mappings into the active Faceposer targets.
@@ -10972,6 +10206,234 @@ mod coachbot_tests {
         ];
         let indices: Vec<u32> = styles.iter().map(|&s| (s as u8) as u32).collect();
         assert_eq!(indices, vec![0, 1, 2, 3]);
+    }
+
+    #[test]
+    fn wgsl_shader_and_gpu_pipeline_compile_without_panic() {
+        fn block_on_sync<F: std::future::Future>(mut fut: F) -> F::Output {
+            use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+            unsafe fn clone(p: *const ()) -> RawWaker { RawWaker::new(p, &VTABLE) }
+            unsafe fn noop(_: *const ()) {}
+            static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+            let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
+            let mut cx = Context::from_waker(&waker);
+            let mut pinned = unsafe { std::pin::Pin::new_unchecked(&mut fut) };
+            loop {
+                match pinned.as_mut().poll(&mut cx) {
+                    Poll::Ready(val) => return val,
+                    Poll::Pending => std::thread::yield_now(),
+                }
+            }
+        }
+        let instance = wgpu::Instance::default();
+        if let Some(adapter) = block_on_sync(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) {
+            if let Ok((device, queue)) = block_on_sync(adapter.request_device(&wgpu::DeviceDescriptor::default(), None)) {
+                let mut gpu = MdlGpuState::new(&device, &queue);
+                let mut m = BakedModel {
+                    name: "test.mdl".into(),
+                    vertices: vec![
+                        vpkedit_core::mdl::MdlVertex { pos: [0.0, 2.0, 0.0], normal: [0.0, 1.0, 0.0], uv: [0.0, 0.0] },
+                        vpkedit_core::mdl::MdlVertex { pos: [-2.0, 0.0, 2.0], normal: [0.0, 0.7, 0.7], uv: [0.0, 1.0] },
+                        vpkedit_core::mdl::MdlVertex { pos: [2.0, 0.0, 2.0], normal: [0.7, 0.7, 0.0], uv: [1.0, 1.0] },
+                    ],
+                    meshes: vec![vpkedit_core::mdl::MdlSubMesh {
+                        material_index: 0,
+                        indices: vec![0, 1, 2],
+                        bodypart_idx: 0,
+                        submodel_idx: 0,
+                    }],
+                    hull_min: [-2.0, 0.0, 0.0],
+                    hull_max: [2.0, 2.0, 2.0],
+                    ..Default::default()
+                };
+                let (cav, st) = vpkedit_core::cpp_bridge::analyze_baked_model_geometry(&m.vertices, &m.meshes);
+                m.ext.vertex_cavity = cav;
+                m.ext.mesh_stats = st;
+                upload_model_to_gpu(&device, &queue, &mut gpu, &m, &[]);
+                // Also verify offscreen target creation & full render pass (normal, wire overlay, xray, outline)
+                let color_tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("TstC"),
+                    size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("TstD"),
+                    size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Depth24PlusStencil8,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                gpu.render_target = Some(RenderTarget {
+                    width: 64,
+                    height: 64,
+                    _color_tex: color_tex.clone(),
+                    color_view: color_tex.create_view(&wgpu::TextureViewDescriptor::default()),
+                    depth_view: depth_tex.create_view(&wgpu::TextureViewDescriptor::default()),
+                    egui_tex_id: egui::TextureId::default(),
+                });
+                let env = SfmSceneRenderEnv {
+                    matcap_preset: WorkbenchMatcap::RedWax,
+                    cavity_strength: 1.0,
+                    wire_overlay: true,
+                    xray_enabled: true,
+                    silhouette_outline: true,
+                    ..Default::default()
+                };
+                render_model_pass_sfm(
+                    &device,
+                    &queue,
+                    &mut gpu,
+                    &m,
+                    0,
+                    ShadingMode::ShadedUntextured,
+                    true,
+                    true,
+                    true,
+                    60.0,
+                    Vec3::ZERO,
+                    12.0,
+                    Quat::IDENTITY,
+                    true,
+                    Color32::DARK_GRAY,
+                    &env,
+                );
+                device.poll(wgpu::Maintain::Wait);
+            }
+        }
+    }
+
+    #[test]
+    fn real_workshop_mdl_loads_quickly_and_renders_all_modes_without_panic() {
+        fn block_on_sync<F: std::future::Future>(mut fut: F) -> F::Output {
+            use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+            unsafe fn clone(p: *const ()) -> RawWaker { RawWaker::new(p, &VTABLE) }
+            unsafe fn noop(_: *const ()) {}
+            static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+            let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
+            let mut cx = Context::from_waker(&waker);
+            let mut pinned = unsafe { std::pin::Pin::new_unchecked(&mut fut) };
+            loop {
+                match pinned.as_mut().poll(&mut cx) {
+                    Poll::Ready(val) => return val,
+                    Poll::Pending => std::thread::yield_now(),
+                }
+            }
+        }
+
+        let candidates = [
+            r"C:\Program Files (x86)\Steam\steamapps\common\Left 4 Dead 2\left4dead2\addons\workshop\3272324208.vpk",
+            r"C:\Program Files (x86)\Steam\steamapps\common\Left 4 Dead 2\left4dead2\addons\workshop\3501317781.vpk",
+            r"C:\Program Files (x86)\Steam\steamapps\common\Left 4 Dead 2\left4dead2\addons\workshop\3622984771.vpk",
+        ];
+        let instance = wgpu::Instance::default();
+        let adapter = block_on_sync(instance.request_adapter(&wgpu::RequestAdapterOptions::default()));
+        let dev_q = adapter.and_then(|a| block_on_sync(a.request_device(&wgpu::DeviceDescriptor::default(), None)).ok());
+
+        for path_str in candidates {
+            let p = std::path::Path::new(path_str);
+            if !p.exists() {
+                continue;
+            }
+            let t0 = std::time::Instant::now();
+            let pack = vpkedit_core::PackFile::open(p, None).expect("open workshop vpk");
+            let mdl_entry = pack
+                .entries()
+                .keys()
+                .find(|k| k.to_ascii_lowercase().ends_with(".mdl"))
+                .cloned()
+                .expect("mdl entry");
+            let linked = LinkedAssetContext::discover_for_pack(Some(p), Some(&pack));
+            let mut pane = MdlPreview::new();
+            pane.load(&mdl_entry, &pack, Some(&linked));
+            let load_ms = t0.elapsed().as_secs_f64() * 1000.0;
+            let model = pane.model.as_ref().expect("baked mdl");
+            assert!(!model.vertices.is_empty());
+
+            // Verify C++ geometry stats & GPU render across every shading mode
+            if let Some((ref device, ref queue)) = dev_q {
+                let mut gpu = MdlGpuState::new(device, queue);
+                upload_model_to_gpu(device, queue, &mut gpu, model, &pane.resolved_textures);
+                let color_tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("RealC"),
+                    size: wgpu::Extent3d { width: 128, height: 128, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Rgba8Unorm,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("RealD"),
+                    size: wgpu::Extent3d { width: 128, height: 128, depth_or_array_layers: 1 },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::Depth24PlusStencil8,
+                    usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+                    view_formats: &[],
+                });
+                gpu.render_target = Some(RenderTarget {
+                    width: 128,
+                    height: 128,
+                    _color_tex: color_tex.clone(),
+                    color_view: color_tex.create_view(&wgpu::TextureViewDescriptor::default()),
+                    depth_view: depth_tex.create_view(&wgpu::TextureViewDescriptor::default()),
+                    egui_tex_id: egui::TextureId::default(),
+                });
+                for mode in [
+                    ShadingMode::ShadedTextured,
+                    ShadingMode::SaturatedLit,
+                    ShadingMode::SaturatedUnlit,
+                    ShadingMode::UnshadedTextured,
+                    ShadingMode::Wireframe,
+                    ShadingMode::ShadedUntextured,
+                    ShadingMode::Normals,
+                ] {
+                    let env = SfmSceneRenderEnv {
+                        matcap_preset: WorkbenchMatcap::Blender4Light,
+                        cavity_strength: 0.75,
+                        ..Default::default()
+                    };
+                    render_model_pass_sfm(
+                        device,
+                        queue,
+                        &mut gpu,
+                        model,
+                        0,
+                        mode,
+                        true,
+                        true,
+                        true,
+                        60.0,
+                        pane.target,
+                        pane.distance,
+                        pane.rotation,
+                        true,
+                        Color32::from_rgb(38, 40, 44),
+                        &env,
+                    );
+                }
+                device.poll(wgpu::Maintain::Wait);
+            }
+            println!(
+                "TIMED_MDL: {} ({}) -> {:.1} ms ({} verts, {} mats)",
+                mdl_entry,
+                p.file_name().unwrap_or_default().to_string_lossy(),
+                load_ms,
+                model.vertices.len(),
+                model.material_names.len()
+            );
+            assert!(load_ms < 8000.0, "model load took too long: {load_ms}ms");
+        }
     }
 }
 

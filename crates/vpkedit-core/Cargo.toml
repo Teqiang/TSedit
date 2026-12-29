@@ -19,3 +19,6 @@ sha2 = "0.10"
 thiserror = "2.0"
 walkdir = "2.5"
 zip = { version = "2.2", default-features = false, features = ["deflate"] }
+
+[build-dependencies]
+cc = "1"

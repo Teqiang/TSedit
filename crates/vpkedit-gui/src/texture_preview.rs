@@ -1015,13 +1015,13 @@ impl TexturePreview {
                 }
                 if !self.is_standard_image {
                     if ui
-                        .add(segment_button("EstudioVTF++", self.panel_mode == TexPanelMode::Studio, dark))
+                        .add(segment_button(s.vtf_config_tab, self.panel_mode == TexPanelMode::Studio, dark))
                         .clicked()
                     {
                         self.panel_mode = TexPanelMode::Studio;
                     }
                     if ui
-                        .add(segment_button("EditorVTF", self.panel_mode == TexPanelMode::Editor, dark))
+                        .add(segment_button(s.vtf_editor_tab, self.panel_mode == TexPanelMode::Editor, dark))
                         .clicked()
                     {
                         self.panel_mode = TexPanelMode::Editor;

@@ -24,8 +24,11 @@ struct Uniforms {
     lights_dir: array<vec4<f32>, 6>,
     // rgb: color * intensity, w: attenuation range
     lights_col: array<vec4<f32>, 6>,
-    // xyz: runtime material color tint ($color / Health proxy RGB), w: 1.0
+    // xyz: runtime material color tint ($color / Health proxy RGB), w: roughness
     mat_tint: vec4<f32>,
+    // x: workbench_matcap_preset (0=Clay,1=RedWax,2=Pearl,3=Metal,4=Blender4Light)
+    // y: cavity_strength (0..1.5), z: xray_alpha (1.0=opaque, <0.99=X-Ray), w: flags (bit0=wire_overlay_bias, bit1=outline)
+    workbench: vec4<f32>,
 };
 
 @group(0) @binding(0)
@@ -44,6 +47,7 @@ struct VsIn {
     @location(0) pos: vec3<f32>,
     @location(1) normal: vec3<f32>,
     @location(2) uv: vec2<f32>,
+    @location(3) cavity: f32,
 };
 
 struct VsOut {
@@ -55,15 +59,22 @@ struct VsOut {
     @location(4) view_dir: vec3<f32>,
     @location(5) view_pos: vec3<f32>,
     @location(6) world_pos: vec3<f32>,
+    @location(7) cavity: f32,
 };
 
 @vertex
 fn vs_main(in: VsIn) -> VsOut {
     var out: VsOut;
     out.clip_pos = u.mvp * vec4<f32>(in.pos, 1.0);
+    let wb_flags = i32(u.workbench.w + 0.5);
+    if ((wb_flags & 1) != 0) {
+        // Wireframe overlay push toward camera to eliminate z-fighting cleanly
+        out.clip_pos.z -= 0.00028 * out.clip_pos.w;
+    }
     out.world_normal = in.normal;
     out.world_pos = in.pos;
     out.uv_mesh = in.uv;
+    out.cavity = in.cavity;
 
     let view_pos = (u.mv * vec4<f32>(in.pos, 1.0)).xyz;
     let e = normalize(-view_pos);
@@ -74,10 +85,12 @@ fn vs_main(in: VsIn) -> VsOut {
     out.view_dir = e;
     out.view_pos = view_pos;
 
-    var r = reflect(-e, n);
-    r.z += 1.0;
-    let m = 2.0 * max(length(r), 1e-5);
-    out.uv_matcap = r.xy / m + vec2<f32>(0.5, 0.5);
+    // Blender Workbench orthonormal basis MatCap UVs (workbench_matcap.bsl.hh)
+    let inv_ez = 1.0 / max(1.0 + e.z, 1e-4);
+    let b_xy = -e.x * e.y * inv_ez;
+    let b1 = vec3<f32>(1.0 - e.x * e.x * inv_ez, b_xy, -e.x);
+    let b2 = vec3<f32>(b_xy, 1.0 - e.y * e.y * inv_ez, -e.y);
+    out.uv_matcap = vec2<f32>(dot(b1, n), dot(b2, n)) * 0.496 + vec2<f32>(0.5, 0.5);
     return out;
 }
 
@@ -215,6 +228,121 @@ fn apply_saturated_soft_internal(c: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
     return clamp(vibrant_contrast * 1.06 * internal_shade, vec3<f32>(0.0), vec3<f32>(1.0));
 }
 
+fn eval_studio_light_one(
+    l: vec3<f32>,
+    col: vec3<f32>,
+    w: f32,
+    n: vec3<f32>,
+    v: vec3<f32>,
+    r_vec: vec3<f32>,
+    roughness: f32,
+) -> array<vec3<f32>, 2> {
+    let nl = dot(l, n);
+    let w1 = w + 1.0;
+    let wrapped = clamp((nl + w) / (w1 * w1), 0.0, 1.0);
+    let diff = col * wrapped;
+
+    let h = normalize(l + v);
+    let spec_ang = clamp(dot(h, n), 1e-4, 1.0);
+    let spec_nl = clamp(nl, 0.0, 1.0);
+    let gloss = (1.0 - roughness) * (1.0 - w);
+    let sh = exp2(9.0 * gloss + 1.0);
+    let norm_f = sh * 0.125 + 1.0;
+    let blinn = pow(spec_ang, sh) * spec_nl * norm_f;
+    let w_env = mix(w, 1.0, roughness);
+    let env_nl = clamp((dot(l, r_vec) + w_env) / ((1.0 + w_env) * (1.0 + w_env)), 0.0, 1.0);
+    let spec = col * mix(blinn, env_nl, w * w);
+    return array<vec3<f32>, 2>(diff, spec);
+}
+
+// Blender Workbench 4-light wrapped diffuse + normalized Blinn specular (workbench_world_light.bsl.hh)
+fn eval_blender_studio_4light(base_col: vec3<f32>, n: vec3<f32>, v: vec3<f32>, roughness: f32, metallic: f32) -> vec3<f32> {
+    let diff_col = mix(base_col, vec3<f32>(0.0), metallic);
+    let spec_col = mix(vec3<f32>(0.05), base_col, metallic);
+    let r_vec = reflect(-v, n);
+
+    let s0 = eval_studio_light_one(normalize(vec3<f32>(0.52, 0.68, 0.52)), vec3<f32>(0.92, 0.88, 0.82), 0.45, n, v, r_vec, roughness);
+    let s1 = eval_studio_light_one(normalize(vec3<f32>(-0.74, 0.25, 0.62)), vec3<f32>(0.34, 0.42, 0.54), 0.65, n, v, r_vec, roughness);
+    let s2 = eval_studio_light_one(normalize(vec3<f32>(0.18, -0.45, 0.87)), vec3<f32>(0.22, 0.24, 0.28), 0.75, n, v, r_vec, roughness);
+    let s3 = eval_studio_light_one(normalize(vec3<f32>(-0.22, 0.55, -0.80)), vec3<f32>(0.42, 0.46, 0.56), 0.55, n, v, r_vec, roughness);
+
+    let diff_light = vec3<f32>(0.085, 0.092, 0.105) + s0[0] + s1[0] + s2[0] + s3[0];
+    let spec_light = s0[1] + s1[1] + s2[1] + s3[1];
+
+    let nv = clamp(dot(n, v), 0.0, 1.0);
+    let brdf = mix(spec_col, vec3<f32>(1.0), exp2(-8.35 * nv) * (1.0 - roughness));
+    let spec_out = spec_light * brdf;
+    let spec_energy = dot(brdf, vec3<f32>(0.33333));
+    return clamp(diff_light * diff_col * (1.0 - spec_energy * 0.65) + spec_out * 0.55, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn eval_workbench_clay(preset: i32, n: vec3<f32>, v: vec3<f32>, wn: vec3<f32>, matcap_rgb: vec3<f32>) -> vec3<f32> {
+    if (preset == 1) {
+        // ZBrush / Blender Red Sculpt Wax
+        let base_wax = vec3<f32>(0.68, 0.22, 0.17);
+        let l1 = normalize(vec3<f32>(0.42, 0.72, 0.55));
+        let wrap = pow(clamp(dot(n, l1) * 0.55 + 0.45, 0.0, 1.0), 1.6);
+        let h1 = normalize(l1 + v);
+        let spec1 = pow(clamp(dot(n, h1), 0.0, 1.0), 42.0) * 0.44;
+        let fres = pow(1.0 - clamp(dot(n, v), 0.0, 1.0), 3.0) * 0.22;
+        return clamp(base_wax * (0.28 + 0.92 * wrap) + vec3<f32>(0.98, 0.86, 0.80) * spec1 + vec3<f32>(0.85, 0.45, 0.36) * fres, vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    if (preset == 2) {
+        // Pearl Studio Ceramic
+        let base_pearl = vec3<f32>(0.85, 0.87, 0.91);
+        let lit = eval_blender_studio_4light(base_pearl, n, v, 0.22, 0.05);
+        return clamp(mix(lit, matcap_rgb, 0.18), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    if (preset == 3) {
+        // Brushed Studio Metal
+        let base_met = vec3<f32>(0.62, 0.66, 0.72);
+        let r_dir = reflect(-v, n);
+        let sky_ref = mix(vec3<f32>(0.14, 0.16, 0.20), vec3<f32>(0.86, 0.90, 0.96), smoothstep(-0.35, 0.65, r_dir.y));
+        let lit = eval_blender_studio_4light(base_met, n, v, 0.28, 0.78);
+        return clamp(mix(lit, sky_ref, 0.32), vec3<f32>(0.0), vec3<f32>(1.0));
+    }
+    if (preset == 4) {
+        // Pure Blender Workbench 4-Light Clay Rig
+        return eval_blender_studio_4light(vec3<f32>(0.76, 0.78, 0.81), n, v, 0.58, 0.0);
+    }
+    // Default 0: Blender Clay + MatCap blend
+    let hemi = 0.5 + 0.5 * wn.y;
+    let clay = mix(vec3<f32>(0.74, 0.76, 0.80), matcap_rgb * 1.15, 0.45);
+    let key_dir = normalize(vec3<f32>(0.42, 0.72, 0.56));
+    let key_hl = pow(clamp(dot(n, key_dir) * 0.5 + 0.5, 0.0, 1.0), 2.0);
+    let clay_l = mix(vec3<f32>(0.17), vec3<f32>(0.29), hemi) + vec3<f32>(0.96, 0.92, 0.86) * key_hl * 0.82;
+    return clamp(clay * clay_l, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+// Blender Workbench Cavity (combines C++ geometric Laplace-Beltrami cavity + precomputed uniform screen-space edge)
+fn apply_workbench_cavity(col: vec3<f32>, ss_edge: f32, geom_cav: f32, strength: f32) -> vec3<f32> {
+    if (strength <= 0.01) {
+        return col;
+    }
+    let combined = clamp(geom_cav * 0.65 + ss_edge * 0.45, -1.0, 1.0);
+    let valley = max(-combined, 0.0);
+    let ridge = max(combined, 0.0);
+    let factor = clamp(1.0 - valley * 0.42 * strength + ridge * 0.24 * strength, 0.45, 1.32);
+    return clamp(col * factor, vec3<f32>(0.0), vec3<f32>(1.0));
+}
+
+fn apply_workbench_post(col: vec3<f32>, n_view: vec3<f32>, v: vec3<f32>, geom_cav: f32, ss_edge: f32, alpha: f32) -> vec4<f32> {
+    var out_col = apply_workbench_cavity(col, ss_edge, geom_cav, u.workbench.y);
+    var out_a = alpha;
+    let wb_flags = i32(u.workbench.w + 0.5);
+    if ((wb_flags & 2) != 0) {
+        let fres = 1.0 - abs(dot(n_view, v));
+        let edge_mask = smoothstep(0.62, 0.88, fres);
+        let outline_col = select(vec3<f32>(0.04, 0.045, 0.055), vec3<f32>(0.96, 0.62, 0.22), u.params.z > 0.5);
+        out_col = mix(out_col, outline_col, edge_mask * 0.78);
+    }
+    if (u.workbench.z < 0.99) {
+        let rim = pow(1.0 - abs(dot(n_view, v)), 1.6);
+        out_a = clamp(alpha * mix(u.workbench.z, min(u.workbench.z + 0.34, 0.92), rim), 0.12, 0.95);
+    }
+    return vec4<f32>(out_col, out_a);
+}
+
 @fragment
 fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let matcap = textureSample(matcap_tex, tex_sampler, in.uv_matcap);
@@ -224,12 +352,20 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
 
     let n_geom = normalize(in.view_normal);
     let n = perturb_normal(n_geom, in.view_pos, in.uv_mesh, sampled_bump.rgb, u.mat_props.x);
+    let dn_dx = dpdx(n);
+    let dn_dy = dpdy(n);
+    let ss_edge = clamp((dn_dx.x - dn_dy.y) * 1.35, -0.75, 0.75);
+    let floor_fw_raw = max(fwidth(in.world_pos.x), fwidth(in.world_pos.z));
     let v = normalize(in.view_dir);
     let wn = normalize(in.world_normal);
 
     let mode = i32(u.params.x + 0.5);
     if (mode == 5) {
         return vec4<f32>(in.world_normal, 1.0);
+    }
+    if (mode == 11) {
+        // Blender Viewport Wireframe Overlay over solid mesh
+        return vec4<f32>(0.04, 0.05, 0.07, 0.65);
     }
 
     if (mode == 0) {
@@ -282,7 +418,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             let gz = floor(in.world_pos.z / tile_sz);
             let fx = fract(in.world_pos.x / tile_sz);
             let fz = fract(in.world_pos.z / tile_sz);
-            let fw = max(fwidth(in.world_pos.x), fwidth(in.world_pos.z)) / tile_sz;
+            let fw = floor_fw_raw / tile_sz;
             let chk_raw = abs((gx + gz) - 2.0 * floor((gx + gz) * 0.5));
             let mip_blend = clamp(fw * 1.8, 0.0, 0.5);
             let chk = mix(chk_raw, 0.5, mip_blend);
@@ -374,11 +510,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         let single_white = vec3<f32>(0.025) + vec3<f32>(1.08 * ndl * atten);
 
         if (mode == 1) {
-            let clay = mix(vec3<f32>(0.74, 0.76, 0.80), matcap.rgb * 1.15, 0.45);
-            return vec4<f32>(clamp(clay * single_white + vec3<f32>(spec_l * atten), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+            let clay = eval_workbench_clay(i32(u.workbench.x + 0.5), n, v, wn, matcap.rgb);
+            return apply_workbench_post(clamp(clay * single_white + vec3<f32>(spec_l * atten), vec3<f32>(0.0), vec3<f32>(1.0)), n, v, in.cavity, ss_edge, 1.0);
         }
         if (mode == 4) {
-            return vec4<f32>(wn * 0.5 + vec3<f32>(0.5), 1.0);
+            return apply_workbench_post(wn * 0.5 + vec3<f32>(0.5), n, v, in.cavity, ss_edge, 1.0);
         }
         let diffuse = select(
             sampled_diffuse,
@@ -390,16 +526,16 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         }
         let lt_alpha = select(1.0, diffuse.a, is_translucent);
         if (mode == 7) {
-            return vec4<f32>(apply_saturated_soft_internal(diffuse.rgb, n), lt_alpha);
+            return apply_workbench_post(apply_saturated_soft_internal(diffuse.rgb, n), n, v, in.cavity, ss_edge, lt_alpha);
         }
         if (mode == 2) {
-            return vec4<f32>(diffuse.rgb * single_white, lt_alpha);
+            return apply_workbench_post(diffuse.rgb * single_white, n, v, in.cavity, ss_edge, lt_alpha);
         }
-        return vec4<f32>(clamp(diffuse.rgb * single_white + vec3<f32>(spec_l * atten * 0.55), vec3<f32>(0.0), vec3<f32>(1.0)), lt_alpha);
+        return apply_workbench_post(clamp(diffuse.rgb * single_white + vec3<f32>(spec_l * atten * 0.55), vec3<f32>(0.0), vec3<f32>(1.0)), n, v, in.cavity, ss_edge, lt_alpha);
     }
 
     if (mode == 4) {
-        return vec4<f32>(wn * 0.5 + vec3<f32>(0.5), 1.0);
+        return apply_workbench_post(wn * 0.5 + vec3<f32>(0.5), n, v, in.cavity, ss_edge, 1.0);
     }
 
     let diffuse = select(
@@ -415,10 +551,10 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let solid_or_alpha = select(1.0, diffuse.a, is_translucent);
 
     if (mode == 2) {
-        return vec4<f32>(diffuse.rgb, solid_or_alpha);
+        return apply_workbench_post(diffuse.rgb, n, v, in.cavity, ss_edge, solid_or_alpha);
     }
     if (mode == 7) {
-        return vec4<f32>(apply_saturated_soft_internal(diffuse.rgb, n), solid_or_alpha);
+        return apply_workbench_post(apply_saturated_soft_internal(diffuse.rgb, n), n, v, in.cavity, ss_edge, solid_or_alpha);
     }
 
     // Active SFM Engine Multi-Light + Source VertexLitGeneric pipeline (Linear HDR + Bump + HalfLambert + Phong + Rim + ACES + sRGB)
@@ -455,7 +591,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             out_rgb = mix(out_rgb, u.fog_params.rgb, fog_f);
         }
         let out_a = select(solid_or_alpha, 1.0, mode == 1);
-        return vec4<f32>(out_rgb, out_a);
+        return apply_workbench_post(out_rgb, n, v, in.cavity, ss_edge, out_a);
     }
 
     // Default Source Engine In-Game Studio Lighting (L4D2-faithful linear sRGB Half-Lambert + warm key + deep crevices)
@@ -471,9 +607,8 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let spec = pow(max(dot(n, half_vec), 0.0), max(u.mat_props.z, 24.0)) * phong_str * smoothstep(0.15, 0.55, key_hl);
 
     if (mode == 1) {
-        let clay = mix(vec3<f32>(0.74, 0.76, 0.80), matcap.rgb * 1.15, 0.45);
-        let clay_l = mix(vec3<f32>(0.16), vec3<f32>(0.28), hemi) + vec3<f32>(0.96, 0.92, 0.86) * key_hl * 0.82;
-        return vec4<f32>(clamp(clay * clay_l + vec3<f32>(spec), vec3<f32>(0.0), vec3<f32>(1.0)), 1.0);
+        let clay_lit = eval_workbench_clay(i32(u.workbench.x + 0.5), n, v, wn, matcap.rgb);
+        return apply_workbench_post(clamp(clay_lit + vec3<f32>(spec), vec3<f32>(0.0), vec3<f32>(1.0)), n, v, in.cavity, ss_edge, 1.0);
     }
 
     let eff_rgb = select(diffuse.rgb, apply_saturated_vivid_albedo(diffuse.rgb) * 1.06, mode == 10);
@@ -491,7 +626,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (selfillum) {
             out_npr = max(out_npr, eff_rgb * 0.94);
         }
-        return vec4<f32>(out_npr, solid_or_alpha);
+        return apply_workbench_post(out_npr, n, v, in.cavity, ss_edge, solid_or_alpha);
     }
 
     // PulseShader PBR (metallic-roughness microfacet approximation under Studio Light)
@@ -517,7 +652,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         if (selfillum) {
             out_pbr = max(out_pbr, eff_rgb * 0.94);
         }
-        return vec4<f32>(out_pbr, solid_or_alpha);
+        return apply_workbench_post(out_pbr, n, v, in.cavity, ss_edge, solid_or_alpha);
     }
 
     // Evaluate lighting in linear space so skin, denim, and shadows keep Image-2 L4D2 richness
@@ -532,5 +667,5 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     if (selfillum) {
         out_rgb = max(out_rgb, eff_rgb * 0.92);
     }
-    return vec4<f32>(out_rgb, solid_or_alpha);
+    return apply_workbench_post(out_rgb, n, v, in.cavity, ss_edge, solid_or_alpha);
 }

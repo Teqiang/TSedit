@@ -592,54 +592,18 @@ impl ImageDocument {
             layer.kind = LayerKind::Raster;
         }
         layer.bake_raster_transform();
-        layer.bake_raster_transform();
-        let w = self.width as i32;
-        let h = self.height as i32;
-        let r = radius.max(0.5);
-        let step = (r * 0.30).clamp(0.5, 6.0);
-        let dx = p1[0] - p0[0];
-        let dy = p1[1] - p0[1];
-        let dist = (dx * dx + dy * dy).sqrt();
-        let steps = (dist / step).ceil().max(1.0) as usize;
-        let hard = hardness.clamp(0.0, 0.99);
-        let base_op = opacity.clamp(0.0, 1.0);
-        let cr = color.r() as f32 / 255.0;
-        let cg = color.g() as f32 / 255.0;
-        let cb = color.b() as f32 / 255.0;
-
-        for s in 0..=steps {
-            let t = if steps == 0 { 1.0 } else { s as f32 / steps as f32 };
-            let cx = p0[0] + dx * t;
-            let cy = p0[1] + dy * t;
-            let min_x = (cx - r - 1.0).floor().max(0.0) as i32;
-            let max_x = (cx + r + 1.0).ceil().min((w - 1) as f32) as i32;
-            let min_y = (cy - r - 1.0).floor().max(0.0) as i32;
-            let max_y = (cy + r + 1.0).ceil().min((h - 1) as f32) as i32;
-
-            for y in min_y..=max_y {
-                for x in min_x..=max_x {
-                    let pd = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt() / r;
-                    if pd >= 1.0 {
-                        continue;
-                    }
-                    let falloff = if pd <= hard {
-                        1.0
-                    } else {
-                        let u = ((pd - hard) / (1.0 - hard)).clamp(0.0, 1.0);
-                        1.0 - u * u * (3.0 - 2.0 * u)
-                    };
-                    let strength = (falloff * base_op).clamp(0.0, 1.0);
-                    let i = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
-                    if erase {
-                        let cur_a = layer.rgba[i + 3] as f32 / 255.0;
-                        let new_a = (cur_a * (1.0 - strength)).clamp(0.0, 1.0);
-                        layer.rgba[i + 3] = (new_a * 255.0).round() as u8;
-                    } else {
-                        blend_pixel_src_over(&mut layer.rgba[i..i + 4], cr, cg, cb, strength);
-                    }
-                }
-            }
-        }
+        vpkedit_core::cpp_bridge::img_paint_brush_segment(
+            &mut layer.rgba,
+            self.width,
+            self.height,
+            p0,
+            p1,
+            radius,
+            hardness,
+            opacity,
+            [color.r(), color.g(), color.b()],
+            erase,
+        );
     }
 
     pub fn draw_rectangle(
@@ -721,42 +685,15 @@ impl ImageDocument {
             layer.kind = LayerKind::Raster;
         }
         layer.bake_raster_transform();
-        let si = ((start_y as usize) * (self.width as usize) + (start_x as usize)) * 4;
-        let seed = [layer.rgba[si], layer.rgba[si + 1], layer.rgba[si + 2], layer.rgba[si + 3]];
-        let tol = tolerance as i32;
-        let mut visited = vec![false; (self.width as usize) * (self.height as usize)];
-        let mut stack = vec![(start_x, start_y)];
-        let fr = fill.r();
-        let fg = fill.g();
-        let fb = fill.b();
-        let fa = fill.a();
-
-        while let Some((x, y)) = stack.pop() {
-            if x < 0 || y < 0 || x >= w || y >= h {
-                continue;
-            }
-            let idx = (y as usize) * (self.width as usize) + (x as usize);
-            if visited[idx] {
-                continue;
-            }
-            let pi = idx * 4;
-            let dr = (layer.rgba[pi] as i32 - seed[0] as i32).abs();
-            let dg = (layer.rgba[pi + 1] as i32 - seed[1] as i32).abs();
-            let db = (layer.rgba[pi + 2] as i32 - seed[2] as i32).abs();
-            let da = (layer.rgba[pi + 3] as i32 - seed[3] as i32).abs();
-            if dr.max(dg).max(db).max(da) > tol {
-                continue;
-            }
-            visited[idx] = true;
-            layer.rgba[pi] = fr;
-            layer.rgba[pi + 1] = fg;
-            layer.rgba[pi + 2] = fb;
-            layer.rgba[pi + 3] = fa;
-            stack.push((x + 1, y));
-            stack.push((x - 1, y));
-            stack.push((x, y + 1));
-            stack.push((x, y - 1));
-        }
+        vpkedit_core::cpp_bridge::img_flood_fill(
+            &mut layer.rgba,
+            self.width,
+            self.height,
+            start_x,
+            start_y,
+            [fill.r(), fill.g(), fill.b(), fill.a()],
+            tolerance,
+        );
     }
 
     pub fn sample_pixel(&self, x: i32, y: i32) -> Option<Color32> {
@@ -1059,578 +996,151 @@ impl ImageDocument {
 
     // ---- Non-destructive Filters & Adjustments ----
 
-    pub fn apply_brightness_contrast_hsl(
-        &mut self,
-        brightness: f32,
-        contrast: f32,
-        hue_deg: f32,
-        sat_pct: f32,
-    ) {
+    fn prepare_active_raster(&mut self) -> Option<(&mut EditorLayer, u32, u32)> {
         if self.active_layer_locked() {
-            return;
+            return None;
         }
         self.push_history();
-        let Some(layer) = self.layers.get_mut(self.active_layer) else {
-            return;
-        };
+        let w = self.width;
+        let h = self.height;
+        let layer = self.layers.get_mut(self.active_layer)?;
         if layer.is_text() {
             layer.kind = LayerKind::Raster;
         }
         layer.bake_raster_transform();
-        let b_shift = brightness / 100.0;
-        let c_val = contrast.clamp(-100.0, 100.0);
-        let c_factor = (259.0 * (c_val * 2.55 + 255.0)) / (255.0 * (259.0 - c_val * 2.55).max(1.0));
-        let h_shift = hue_deg / 360.0;
-        let s_pct = sat_pct / 100.0;
+        Some((layer, w, h))
+    }
 
-        for px in layer.rgba.chunks_exact_mut(4) {
-            let mut r = px[0] as f32 / 255.0;
-            let mut g = px[1] as f32 / 255.0;
-            let mut b = px[2] as f32 / 255.0;
-
-            r = ((r - 0.5) * c_factor + 0.5 + b_shift).clamp(0.0, 1.0);
-            g = ((g - 0.5) * c_factor + 0.5 + b_shift).clamp(0.0, 1.0);
-            b = ((b - 0.5) * c_factor + 0.5 + b_shift).clamp(0.0, 1.0);
-
-            if h_shift.abs() > 0.001 || s_pct.abs() > 0.001 {
-                let [hh, ss, ll] = rgb_to_hsl([r, g, b]);
-                let new_s = if s_pct >= 0.0 {
-                    ss + (1.0 - ss) * s_pct
-                } else {
-                    ss * (1.0 + s_pct)
-                };
-                let [nr, ng, nb] = hsl_to_rgb([(hh + h_shift).rem_euclid(1.0), new_s.clamp(0.0, 1.0), ll]);
-                r = nr;
-                g = ng;
-                b = nb;
-            }
-            px[0] = (r * 255.0).round() as u8;
-            px[1] = (g * 255.0).round() as u8;
-            px[2] = (b * 255.0).round() as u8;
+    pub fn apply_brightness_contrast_hsl(&mut self, brightness: f32, contrast: f32, hue_deg: f32, sat_pct: f32) {
+        if let Some((layer, _, _)) = self.prepare_active_raster() {
+            vpkedit_core::cpp_bridge::img_brightness_contrast_hsl(&mut layer.rgba, brightness, contrast, hue_deg, sat_pct);
         }
     }
 
-    /// Temperature & Tint adjustment: shifts warm/cool (R vs B) and green/magenta balance.
     pub fn apply_temperature_tint(&mut self, temperature: f32, tint: f32) {
-        if self.active_layer_locked() || (temperature.abs() < 0.01 && tint.abs() < 0.01) {
-            return;
-        }
-        self.push_history();
-        let Some(layer) = self.layers.get_mut(self.active_layer) else {
-            return;
-        };
-        if layer.is_text() {
-            layer.kind = LayerKind::Raster;
-        }
-        layer.bake_raster_transform();
-        let temp_n = (temperature / 100.0).clamp(-1.0, 1.0);
-        let tint_n = (tint / 100.0).clamp(-1.0, 1.0);
-        let r_scale = 1.0 + temp_n * 0.24 + tint_n * 0.10;
-        let g_scale = 1.0 - tint_n * 0.18 + temp_n * 0.04;
-        let b_scale = 1.0 - temp_n * 0.26 + tint_n * 0.10;
-
-        for px in layer.rgba.chunks_exact_mut(4) {
-            let luma_before = 0.2126 * (px[0] as f32) + 0.7152 * (px[1] as f32) + 0.0722 * (px[2] as f32);
-            let mut r = px[0] as f32 * r_scale;
-            let mut g = px[1] as f32 * g_scale;
-            let mut b = px[2] as f32 * b_scale;
-            let luma_after = (0.2126 * r + 0.7152 * g + 0.0722 * b).max(0.001);
-            let luma_corr = (luma_before / luma_after).clamp(0.7, 1.35);
-            // Soft luminance preservation
-            let blend = 0.65;
-            let k = 1.0 * (1.0 - blend) + luma_corr * blend;
-            r = (r * k).clamp(0.0, 255.0);
-            g = (g * k).clamp(0.0, 255.0);
-            b = (b * k).clamp(0.0, 255.0);
-            px[0] = r.round() as u8;
-            px[1] = g.round() as u8;
-            px[2] = b.round() as u8;
+        if temperature.abs() < 0.01 && tint.abs() < 0.01 { return; }
+        if let Some((layer, _, _)) = self.prepare_active_raster() {
+            vpkedit_core::cpp_bridge::img_temperature_tint(&mut layer.rgba, temperature, tint);
         }
     }
 
-    /// Tone Levels curve adjustment with gamma midpoint interpolation.
     pub fn apply_levels(&mut self, in_black: u8, gamma: f32, in_white: u8) {
-        if self.active_layer_locked() {
-            return;
-        }
-        self.push_history();
-        let Some(layer) = self.layers.get_mut(self.active_layer) else {
-            return;
-        };
-        if layer.is_text() {
-            layer.kind = LayerKind::Raster;
-        }
-        layer.bake_raster_transform();
-        let ib = (in_black as f32 / 255.0).clamp(0.0, 0.98);
-        let iw = (in_white as f32 / 255.0).clamp(ib + (1.0 / 255.0), 1.0);
-        let range = (iw - ib).max(1e-6);
-        let g = gamma.clamp(0.1, 4.0);
-        let c = 1.0 / g;
-        let eval_gamma = |u: f32| -> f32 {
-            if g <= 1.0 {
-                return u.powf(c);
-            }
-            let a = 2f32.powf(g);
-            let q = 2.2f32;
-            let u1 = ((1.0 - c / q) / (a * (1.0 - 1.0 / q))).powf(1.0 / (1.0 - c));
-            if u >= u1 || u1 <= 0.0 || !u1.is_finite() {
-                return u.powf(c);
-            }
-            let b = (a * u1 - u1.powf(c)) / u1.powf(q);
-            if !b.is_finite() { u.powf(c) } else { a * u - b * u.powf(q) }
-        };
-        for px in layer.rgba.chunks_exact_mut(4) {
-            for k in 0..3 {
-                let v = px[k] as f32 / 255.0;
-                let u = ((v - ib) / range).clamp(0.0, 1.0);
-                let out = (eval_gamma(u).clamp(0.0, 1.0) * 255.0 + 0.5).floor().clamp(0.0, 255.0);
-                px[k] = out as u8;
-            }
+        if let Some((layer, _, _)) = self.prepare_active_raster() {
+            vpkedit_core::cpp_bridge::img_levels(&mut layer.rgba, in_black, gamma, in_white);
         }
     }
 
-    /// Exposure adjustment in photographic EV stops (`2^ev` gain in linear light).
     pub fn apply_exposure(&mut self, ev: f32) {
-        if self.active_layer_locked() || ev.abs() < 0.005 {
-            return;
-        }
-        self.push_history();
-        let Some(layer) = self.layers.get_mut(self.active_layer) else {
-            return;
-        };
-        if layer.is_text() {
-            layer.kind = LayerKind::Raster;
-        }
-        layer.bake_raster_transform();
-        let gain = 2f32.powf(ev.clamp(-5.0, 5.0));
-        for px in layer.rgba.chunks_exact_mut(4) {
-            for k in 0..3 {
-                let lin = (px[k] as f32 / 255.0).powf(2.2) * gain;
-                let srgb = lin.clamp(0.0, 1.0).powf(1.0 / 2.2);
-                px[k] = (srgb * 255.0).round() as u8;
-            }
+        if ev.abs() < 0.005 { return; }
+        if let Some((layer, _, _)) = self.prepare_active_raster() {
+            vpkedit_core::cpp_bridge::img_exposure(&mut layer.rgba, ev);
         }
     }
 
-    /// Color Balance tonal curve with Luminosity preservation.
     pub fn apply_color_balance(&mut self, midtones: [f32; 3], preserve_luma: bool) {
-        if self.active_layer_locked() || midtones.iter().all(|v| v.abs() < 0.1) {
-            return;
-        }
-        self.push_history();
-        let Some(layer) = self.layers.get_mut(self.active_layer) else {
-            return;
-        };
-        if layer.is_text() {
-            layer.kind = LayerKind::Raster;
-        }
-        layer.bake_raster_transform();
-        let m = midtones.map(|v| v.clamp(-100.0, 100.0));
-        let max_m = m[0].max(m[1]).max(m[2]);
-        let min_m = m[0].min(m[1]).min(m[2]);
-        let eff: [f32; 3] = std::array::from_fn(|ch| {
-            if preserve_luma {
-                m[ch] - (max_m + min_m) * 0.5
-            } else {
-                m[ch]
-            }
-        });
-        let gammas = eff.map(|v| 2f32.powf(v / 100.0).max(0.05));
-        for px in layer.rgba.chunks_exact_mut(4) {
-            for ch in 0..3 {
-                let v = (px[ch] as f32 / 255.0).clamp(0.0, 1.0);
-                let out = v.powf(1.0 / gammas[ch]);
-                px[ch] = (out * 255.0).round().clamp(0.0, 255.0) as u8;
-            }
+        if midtones.iter().all(|v| v.abs() < 0.1) { return; }
+        if let Some((layer, _, _)) = self.prepare_active_raster() {
+            vpkedit_core::cpp_bridge::img_color_balance(&mut layer.rgba, midtones, preserve_luma);
         }
     }
 
-    /// Photoshop Posterize: quantizes RGB channels cleanly to `levels` discrete steps.
     pub fn apply_posterize(&mut self, levels: u8) {
-        if self.active_layer_locked() {
-            return;
-        }
-        self.push_history();
-        let Some(layer) = self.layers.get_mut(self.active_layer) else {
-            return;
-        };
-        if layer.is_text() {
-            layer.kind = LayerKind::Raster;
-        }
-        layer.bake_raster_transform();
-        let n = (levels.max(2) - 1) as f32;
-        for px in layer.rgba.chunks_exact_mut(4) {
-            for k in 0..3 {
-                let v = px[k] as f32 / 255.0;
-                px[k] = (((v * n).round() / n).clamp(0.0, 1.0) * 255.0).round() as u8;
-            }
+        if let Some((layer, _, _)) = self.prepare_active_raster() {
+            vpkedit_core::cpp_bridge::img_posterize(&mut layer.rgba, levels);
         }
     }
 
-    /// Luminance Threshold filter using 30R + 59G + 11B channel weighting.
     pub fn apply_threshold(&mut self, threshold: u8) {
-        if self.active_layer_locked() {
-            return;
-        }
-        self.push_history();
-        let Some(layer) = self.layers.get_mut(self.active_layer) else {
-            return;
-        };
-        if layer.is_text() {
-            layer.kind = LayerKind::Raster;
-        }
-        layer.bake_raster_transform();
-        let rhs = 100.0 * (threshold as f32) - 50.0;
-        for px in layer.rgba.chunks_exact_mut(4) {
-            let sum = 30.0 * (px[0] as f32) + 59.0 * (px[1] as f32) + 11.0 * (px[2] as f32);
-            let v = if sum > rhs { 255u8 } else { 0u8 };
-            px[0] = v;
-            px[1] = v;
-            px[2] = v;
+        if let Some((layer, _, _)) = self.prepare_active_raster() {
+            vpkedit_core::cpp_bridge::img_threshold(&mut layer.rgba, threshold);
         }
     }
 
     pub fn apply_gaussian_blur(&mut self, sigma: f32) {
-        if self.active_layer_locked() {
-            return;
-        }
         let s = sigma.clamp(0.3, 18.0);
-        self.push_history();
-        let w = self.width as usize;
-        let h = self.height as usize;
-        let Some(layer) = self.layers.get_mut(self.active_layer) else {
-            return;
-        };
-        if layer.is_text() {
-            layer.kind = LayerKind::Raster;
+        if let Some((layer, w, h)) = self.prepare_active_raster() {
+            layer.rgba = vpkedit_core::cpp_bridge::img_gaussian_blur(&layer.rgba, w, h, s);
         }
-        layer.bake_raster_transform();
-        layer.rgba = gaussian_blur_rgba(&layer.rgba, w, h, s);
     }
 
     pub fn apply_sharpen(&mut self, amount: f32) {
-        if self.active_layer_locked() {
-            return;
-        }
-        self.push_history();
-        let w = self.width as usize;
-        let h = self.height as usize;
-        let Some(layer) = self.layers.get_mut(self.active_layer) else {
-            return;
-        };
-        if layer.is_text() {
-            layer.kind = LayerKind::Raster;
-        }
-        layer.bake_raster_transform();
-        let blurred = gaussian_blur_rgba(&layer.rgba, w, h, 1.2);
-        let amt = amount.clamp(0.1, 3.0);
-        for (p, bp) in layer.rgba.chunks_exact_mut(4).zip(blurred.chunks_exact(4)) {
-            for k in 0..3 {
-                let orig = p[k] as f32;
-                let diff = orig - bp[k] as f32;
-                p[k] = (orig + diff * amt).round().clamp(0.0, 255.0) as u8;
-            }
+        if let Some((layer, w, h)) = self.prepare_active_raster() {
+            vpkedit_core::cpp_bridge::img_sharpen(&mut layer.rgba, w, h, amount);
         }
     }
 
     pub fn apply_pixelate(&mut self, block_px: u32) {
-        if self.active_layer_locked() {
-            return;
-        }
-        let bs = block_px.clamp(2, 64) as usize;
-        self.push_history();
-        let w = self.width as usize;
-        let h = self.height as usize;
-        let Some(layer) = self.layers.get_mut(self.active_layer) else {
-            return;
-        };
-        if layer.is_text() {
-            layer.kind = LayerKind::Raster;
-        }
-        layer.bake_raster_transform();
-        let src = layer.rgba.clone();
-        for by in (0..h).step_by(bs) {
-            for bx in (0..w).step_by(bs) {
-                let ey = (by + bs).min(h);
-                let ex = (bx + bs).min(w);
-                let mut sum = [0u64; 4];
-                let mut cnt = 0u64;
-                for y in by..ey {
-                    for x in bx..ex {
-                        let i = (y * w + x) * 4;
-                        sum[0] += src[i] as u64;
-                        sum[1] += src[i + 1] as u64;
-                        sum[2] += src[i + 2] as u64;
-                        sum[3] += src[i + 3] as u64;
-                        cnt += 1;
-                    }
-                }
-                let avg = [
-                    (sum[0] / cnt) as u8,
-                    (sum[1] / cnt) as u8,
-                    (sum[2] / cnt) as u8,
-                    (sum[3] / cnt) as u8,
-                ];
-                for y in by..ey {
-                    for x in bx..ex {
-                        let i = (y * w + x) * 4;
-                        layer.rgba[i..i + 4].copy_from_slice(&avg);
-                    }
-                }
-            }
+        let bs = block_px.clamp(2, 64);
+        if let Some((layer, w, h)) = self.prepare_active_raster() {
+            layer.rgba = vpkedit_core::cpp_bridge::img_pixelate(&layer.rgba, w, h, bs);
         }
     }
 
     pub fn apply_grayscale(&mut self) {
-        if self.active_layer_locked() {
-            return;
-        }
-        self.push_history();
-        if let Some(layer) = self.layers.get_mut(self.active_layer) {
-            if layer.is_text() {
-                layer.kind = LayerKind::Raster;
-            }
-            for px in layer.rgba.chunks_exact_mut(4) {
-                let y = (0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32)
-                    .round()
-                    .clamp(0.0, 255.0) as u8;
-                px[0] = y;
-                px[1] = y;
-                px[2] = y;
-            }
+        if let Some((layer, _, _)) = self.prepare_active_raster() {
+            vpkedit_core::cpp_bridge::img_grayscale(&mut layer.rgba);
         }
     }
 
     pub fn apply_invert(&mut self) {
-        if self.active_layer_locked() {
-            return;
-        }
-        self.push_history();
-        if let Some(layer) = self.layers.get_mut(self.active_layer) {
-            if layer.is_text() {
-                layer.kind = LayerKind::Raster;
-            }
-            for px in layer.rgba.chunks_exact_mut(4) {
-                px[0] = 255 - px[0];
-                px[1] = 255 - px[1];
-                px[2] = 255 - px[2];
-            }
+        if let Some((layer, _, _)) = self.prepare_active_raster() {
+            vpkedit_core::cpp_bridge::img_invert(&mut layer.rgba);
         }
     }
 
     pub fn apply_vignette(&mut self, strength: f32) {
-        if self.active_layer_locked() {
-            return;
-        }
         let s = strength.clamp(0.0, 1.0);
-        if s <= 0.001 {
-            return;
-        }
-        self.push_history();
-        let w = self.width.max(1) as f32;
-        let h = self.height.max(1) as f32;
-        let Some(layer) = self.layers.get_mut(self.active_layer) else {
-            return;
-        };
-        if layer.is_text() {
-            layer.kind = LayerKind::Raster;
-        }
-        layer.bake_raster_transform();
-        for y in 0..self.height as usize {
-            for x in 0..self.width as usize {
-                let nx = (x as f32 + 0.5) / w * 2.0 - 1.0;
-                let ny = (y as f32 + 0.5) / h * 2.0 - 1.0;
-                let r2 = ((nx * nx + ny * ny) * 0.5).clamp(0.0, 1.5);
-                let factor = (1.0 - s * (r2 - 0.18).max(0.0) * 0.95).clamp(0.12, 1.0);
-                let i = (y * (self.width as usize) + x) * 4;
-                layer.rgba[i] = (layer.rgba[i] as f32 * factor).round().clamp(0.0, 255.0) as u8;
-                layer.rgba[i + 1] = (layer.rgba[i + 1] as f32 * factor).round().clamp(0.0, 255.0) as u8;
-                layer.rgba[i + 2] = (layer.rgba[i + 2] as f32 * factor).round().clamp(0.0, 255.0) as u8;
-            }
+        if s <= 0.001 { return; }
+        if let Some((layer, w, h)) = self.prepare_active_raster() {
+            vpkedit_core::cpp_bridge::img_vignette(&mut layer.rgba, w, h, s);
         }
     }
 
     pub fn apply_auto_levels(&mut self) {
-        if self.active_layer_locked() {
-            return;
-        }
-        self.push_history();
-        let Some(layer) = self.layers.get_mut(self.active_layer) else {
-            return;
-        };
-        if layer.is_text() {
-            layer.kind = LayerKind::Raster;
-        }
-        layer.bake_raster_transform();
-        let mut hist = [[0u32; 256]; 3];
-        let mut count = 0u32;
-        for px in layer.rgba.chunks_exact(4) {
-            if px[3] > 8 {
-                hist[0][px[0] as usize] += 1;
-                hist[1][px[1] as usize] += 1;
-                hist[2][px[2] as usize] += 1;
-                count += 1;
-            }
-        }
-        if count < 4 {
-            return;
-        }
-        let lo_cut = (count as f32 * 0.005) as u32;
-        let hi_cut = (count as f32 * 0.995) as u32;
-        let mut min_c = [0u8; 3];
-        let mut max_c = [255u8; 3];
-        for ch in 0..3 {
-            let mut acc = 0u32;
-            for v in 0..256 {
-                acc += hist[ch][v];
-                if acc >= lo_cut {
-                    min_c[ch] = v as u8;
-                    break;
-                }
-            }
-            acc = 0;
-            for v in 0..256 {
-                acc += hist[ch][v];
-                if acc >= hi_cut {
-                    max_c[ch] = v as u8;
-                    break;
-                }
-            }
-        }
-        for px in layer.rgba.chunks_exact_mut(4) {
-            for ch in 0..3 {
-                let lo = min_c[ch] as f32;
-                let span = (max_c[ch] as f32 - lo).max(1.0);
-                px[ch] = (((px[ch] as f32 - lo) / span) * 255.0).round().clamp(0.0, 255.0) as u8;
-            }
+        if let Some((layer, _, _)) = self.prepare_active_raster() {
+            vpkedit_core::cpp_bridge::img_auto_levels(&mut layer.rgba);
         }
     }
 
     pub fn apply_shadows_highlights_vibrance(&mut self, shadows: f32, highlights: f32, vibrance: f32) {
-        if self.active_layer_locked() {
-            return;
-        }
-        self.push_history();
-        let Some(layer) = self.layers.get_mut(self.active_layer) else {
-            return;
-        };
-        if layer.is_text() {
-            layer.kind = LayerKind::Raster;
-        }
-        layer.bake_raster_transform();
-        let sh = (shadows / 100.0).clamp(-1.0, 1.0);
-        let hi = (highlights / 100.0).clamp(-1.0, 1.0);
-        let vib = (vibrance / 100.0).clamp(-1.0, 1.0);
-        for px in layer.rgba.chunks_exact_mut(4) {
-            let mut r = px[0] as f32 / 255.0;
-            let mut g = px[1] as f32 / 255.0;
-            let mut b = px[2] as f32 / 255.0;
-            let lum = 0.299 * r + 0.587 * g + 0.114 * b;
-            let sh_w = (1.0 - lum).powi(2);
-            let hi_w = lum.powi(2);
-            let dl = sh * 0.38 * sh_w - hi * 0.38 * hi_w;
-            r = (r + dl).clamp(0.0, 1.0);
-            g = (g + dl).clamp(0.0, 1.0);
-            b = (b + dl).clamp(0.0, 1.0);
-            if vib.abs() > 0.001 {
-                let max_c = r.max(g).max(b);
-                let min_c = r.min(g).min(b);
-                let cur_sat = max_c - min_c;
-                let boost = vib * (1.0 - cur_sat);
-                let avg = (r + g + b) / 3.0;
-                r = (r + (r - avg) * boost).clamp(0.0, 1.0);
-                g = (g + (g - avg) * boost).clamp(0.0, 1.0);
-                b = (b + (b - avg) * boost).clamp(0.0, 1.0);
-            }
-            px[0] = (r * 255.0).round() as u8;
-            px[1] = (g * 255.0).round() as u8;
-            px[2] = (b * 255.0).round() as u8;
+        if let Some((layer, _, _)) = self.prepare_active_raster() {
+            vpkedit_core::cpp_bridge::img_shadows_highlights_vibrance(&mut layer.rgba, shadows, highlights, vibrance);
         }
     }
 
     pub fn apply_color_to_alpha(&mut self, target: Color32, tolerance: u8) {
-        if self.active_layer_locked() {
-            return;
-        }
-        self.push_history();
-        let Some(layer) = self.layers.get_mut(self.active_layer) else {
-            return;
-        };
-        if layer.is_text() {
-            layer.kind = LayerKind::Raster;
-        }
-        layer.bake_raster_transform();
-        let tr = target.r() as f32;
-        let tg = target.g() as f32;
-        let tb = target.b() as f32;
-        let max_d = (tolerance.max(1) as f32) * 1.732;
-        for px in layer.rgba.chunks_exact_mut(4) {
-            let dr = px[0] as f32 - tr;
-            let dg = px[1] as f32 - tg;
-            let db = px[2] as f32 - tb;
-            let d = (dr * dr + dg * dg + db * db).sqrt();
-            let keep = (d / max_d).clamp(0.0, 1.0);
-            px[3] = ((px[3] as f32) * keep).round().clamp(0.0, 255.0) as u8;
+        if let Some((layer, _, _)) = self.prepare_active_raster() {
+            vpkedit_core::cpp_bridge::img_color_to_alpha(&mut layer.rgba, [target.r(), target.g(), target.b()], tolerance);
         }
     }
 
     pub fn flip_horizontal(&mut self) {
         self.push_history();
-        let w = self.width as usize;
-        let h = self.height as usize;
+        let (w, h) = (self.width, self.height);
         for layer in &mut self.layers {
-            for y in 0..h {
-                for x in 0..w / 2 {
-                    let a = (y * w + x) * 4;
-                    let b = (y * w + (w - 1 - x)) * 4;
-                    for k in 0..4 {
-                        layer.rgba.swap(a + k, b + k);
-                    }
-                }
-            }
+            vpkedit_core::cpp_bridge::img_flip_horizontal(&mut layer.rgba, w, h);
         }
     }
 
     pub fn flip_vertical(&mut self) {
         self.push_history();
-        let w = self.width as usize;
-        let h = self.height as usize;
-        let row_bytes = w * 4;
+        let (w, h) = (self.width, self.height);
         for layer in &mut self.layers {
-            for y in 0..h / 2 {
-                let r1 = y * row_bytes;
-                let r2 = (h - 1 - y) * row_bytes;
-                for i in 0..row_bytes {
-                    layer.rgba.swap(r1 + i, r2 + i);
-                }
-            }
+            vpkedit_core::cpp_bridge::img_flip_vertical(&mut layer.rgba, w, h);
         }
     }
 
     pub fn rotate_90_cw(&mut self) {
         self.push_history();
-        let w = self.width as usize;
-        let h = self.height as usize;
-        let new_w = h;
-        let new_h = w;
+        let (w, h) = (self.width, self.height);
         for layer in &mut self.layers {
-            let mut dst = vec![0u8; new_w * new_h * 4];
-            for y in 0..h {
-                for x in 0..w {
-                    let si = (y * w + x) * 4;
-                    let nx = h - 1 - y;
-                    let ny = x;
-                    let di = (ny * new_w + nx) * 4;
-                    dst[di..di + 4].copy_from_slice(&layer.rgba[si..si + 4]);
-                }
-            }
-            layer.rgba = dst;
+            layer.rgba = vpkedit_core::cpp_bridge::img_rotate_90_cw(&layer.rgba, w, h);
             if layer.is_text() {
                 layer.kind = LayerKind::Raster;
             }
         }
-        self.width = new_w as u32;
-        self.height = new_h as u32;
+        self.width = h;
+        self.height = w;
     }
 }
 
@@ -1657,172 +1167,19 @@ fn blend_pixel_src_over(dst: &mut [u8], sr: f32, sg: f32, sb: f32, sa: f32) {
 }
 
 fn composite_layer_over(dst: &mut [u8], layer: &EditorLayer) {
-    let op = layer.opacity.clamp(0.0, 1.0);
-    for (d, s) in dst.chunks_exact_mut(4).zip(layer.rgba.chunks_exact(4)) {
-        let sa = (s[3] as f32 / 255.0) * op;
-        if sa <= 0.0001 {
-            continue;
-        }
-        let dr = d[0] as f32 / 255.0;
-        let dg = d[1] as f32 / 255.0;
-        let db = d[2] as f32 / 255.0;
-        let da = d[3] as f32 / 255.0;
-
-        let sr = s[0] as f32 / 255.0;
-        let sg = s[1] as f32 / 255.0;
-        let sb = s[2] as f32 / 255.0;
-
-        let (br, bg, bb) = match layer.blend {
-            BlendMode::Normal => (sr, sg, sb),
-            BlendMode::Multiply => (dr * sr, dg * sg, db * sb),
-            BlendMode::Screen => (1.0 - (1.0 - dr) * (1.0 - sr), 1.0 - (1.0 - dg) * (1.0 - sg), 1.0 - (1.0 - db) * (1.0 - sb)),
-            BlendMode::Overlay => {
-                let ov = |a: f32, b: f32| if a < 0.5 { 2.0 * a * b } else { 1.0 - 2.0 * (1.0 - a) * (1.0 - b) };
-                (ov(dr, sr), ov(dg, sg), ov(db, sb))
-            }
-            BlendMode::SoftLight => {
-                let sl = |d: f32, s: f32| {
-                    if s <= 0.5 {
-                        d - (1.0 - 2.0 * s) * d * (1.0 - d)
-                    } else {
-                        let g = if d <= 0.25 { ((16.0 * d - 12.0) * d + 4.0) * d } else { d.sqrt() };
-                        d + (2.0 * s - 1.0) * (g - d)
-                    }
-                };
-                (sl(dr, sr), sl(dg, sg), sl(db, sb))
-            }
-            BlendMode::HardLight => {
-                let hl = |d: f32, s: f32| if s < 0.5 { 2.0 * d * s } else { 1.0 - 2.0 * (1.0 - d) * (1.0 - s) };
-                (hl(dr, sr), hl(dg, sg), hl(db, sb))
-            }
-            BlendMode::Darken => (dr.min(sr), dg.min(sg), db.min(sb)),
-            BlendMode::Lighten => (dr.max(sr), dg.max(sg), db.max(sb)),
-            BlendMode::Difference => ((dr - sr).abs(), (dg - sg).abs(), (db - sb).abs()),
-            BlendMode::Add => ((dr + sr).min(1.0), (dg + sg).min(1.0), (db + sb).min(1.0)),
-        };
-
-        let out_a = sa + da * (1.0 - sa);
-        if out_a <= 1e-5 {
-            continue;
-        }
-        let rr = (sa * ((1.0 - da) * sr + da * br) + (1.0 - sa) * da * dr) / out_a;
-        let rg = (sa * ((1.0 - da) * sg + da * bg) + (1.0 - sa) * da * dg) / out_a;
-        let rb = (sa * ((1.0 - da) * sb + da * bb) + (1.0 - sa) * da * db) / out_a;
-
-        d[0] = (rr * 255.0).round().clamp(0.0, 255.0) as u8;
-        d[1] = (rg * 255.0).round().clamp(0.0, 255.0) as u8;
-        d[2] = (rb * 255.0).round().clamp(0.0, 255.0) as u8;
-        d[3] = (out_a * 255.0).round().clamp(0.0, 255.0) as u8;
-    }
-}
-
-fn gaussian_kernel(sigma: f32) -> Vec<f32> {
-    if sigma < 0.1 {
-        return vec![1.0];
-    }
-    let r = (sigma * 3.0).ceil() as i32;
-    let k: Vec<f32> = (-r..=r)
-        .map(|i| (-(i * i) as f32 / (2.0 * sigma * sigma)).exp())
-        .collect();
-    let s: f32 = k.iter().sum();
-    k.into_iter().map(|v| v / s).collect()
-}
-
-fn gaussian_blur_rgba(src: &[u8], w: usize, h: usize, sigma: f32) -> Vec<u8> {
-    if w == 0 || h == 0 || src.len() < w * h * 4 {
-        return src.to_vec();
-    }
-    let k = gaussian_kernel(sigma);
-    let r = (k.len() / 2) as isize;
-    let mut prem = vec![0.0f32; w * h * 4];
-    for i in 0..w * h {
-        let p = &src[i * 4..i * 4 + 4];
-        let a = p[3] as f32 / 255.0;
-        prem[i * 4] = (p[0] as f32 / 255.0) * a;
-        prem[i * 4 + 1] = (p[1] as f32 / 255.0) * a;
-        prem[i * 4 + 2] = (p[2] as f32 / 255.0) * a;
-        prem[i * 4 + 3] = a;
-    }
-    let mut tmp = vec![0.0f32; w * h * 4];
-    for y in 0..h {
-        for x in 0..w {
-            let mut acc = [0.0f32; 4];
-            for (ki, &kv) in k.iter().enumerate() {
-                let sx = (x as isize + ki as isize - r).clamp(0, (w - 1) as isize) as usize;
-                let si = (y * w + sx) * 4;
-                for c in 0..4 {
-                    acc[c] += prem[si + c] * kv;
-                }
-            }
-            let di = (y * w + x) * 4;
-            tmp[di..di + 4].copy_from_slice(&acc);
-        }
-    }
-    let mut out = vec![0u8; w * h * 4];
-    for y in 0..h {
-        for x in 0..w {
-            let mut acc = [0.0f32; 4];
-            for (ki, &kv) in k.iter().enumerate() {
-                let sy = (y as isize + ki as isize - r).clamp(0, (h - 1) as isize) as usize;
-                let si = (sy * w + x) * 4;
-                for c in 0..4 {
-                    acc[c] += tmp[si + c] * kv;
-                }
-            }
-            let a = acc[3].clamp(0.0, 1.0);
-            let di = (y * w + x) * 4;
-            if a > 1e-4 {
-                out[di] = ((acc[0] / a) * 255.0).round().clamp(0.0, 255.0) as u8;
-                out[di + 1] = ((acc[1] / a) * 255.0).round().clamp(0.0, 255.0) as u8;
-                out[di + 2] = ((acc[2] / a) * 255.0).round().clamp(0.0, 255.0) as u8;
-                out[di + 3] = (a * 255.0).round() as u8;
-            }
-        }
-    }
-    out
-}
-
-pub fn rgb_to_hsl(rgb: [f32; 3]) -> [f32; 3] {
-    let [r, g, b] = rgb;
-    let max = r.max(g).max(b);
-    let min = r.min(g).min(b);
-    let l = (max + min) * 0.5;
-    if (max - min).abs() < 1e-5 {
-        return [0.0, 0.0, l];
-    }
-    let d = max - min;
-    let s = if l > 0.5 { d / (2.0 - max - min) } else { d / (max + min) };
-    let mut h = if (max - r).abs() < 1e-5 {
-        (g - b) / d + if g < b { 6.0 } else { 0.0 }
-    } else if (max - g).abs() < 1e-5 {
-        (b - r) / d + 2.0
-    } else {
-        (r - g) / d + 4.0
+    let mode = match layer.blend {
+        BlendMode::Normal => 0,
+        BlendMode::Multiply => 1,
+        BlendMode::Screen => 2,
+        BlendMode::Overlay => 3,
+        BlendMode::SoftLight => 4,
+        BlendMode::HardLight => 5,
+        BlendMode::Darken => 6,
+        BlendMode::Lighten => 7,
+        BlendMode::Difference => 8,
+        BlendMode::Add => 9,
     };
-    h /= 6.0;
-    [h, s, l]
-}
-
-pub fn hsl_to_rgb(hsl: [f32; 3]) -> [f32; 3] {
-    let [h, s, l] = hsl;
-    if s <= 1e-5 {
-        return [l, l, l];
-    }
-    let q = if l < 0.5 { l * (1.0 + s) } else { l + s - l * s };
-    let p = 2.0 * l - q;
-    let hue2rgb = |t: f32| {
-        let t = t.rem_euclid(1.0);
-        if t < 1.0 / 6.0 {
-            p + (q - p) * 6.0 * t
-        } else if t < 0.5 {
-            q
-        } else if t < 2.0 / 3.0 {
-            p + (q - p) * (2.0 / 3.0 - t) * 6.0
-        } else {
-            p
-        }
-    };
-    [hue2rgb(h + 1.0 / 3.0), hue2rgb(h), hue2rgb(h - 1.0 / 3.0)]
+    vpkedit_core::cpp_bridge::img_composite_layer_over(dst, &layer.rgba, mode, layer.opacity);
 }
 
 #[cfg(test)]

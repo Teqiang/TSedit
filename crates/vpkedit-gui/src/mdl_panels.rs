@@ -433,6 +433,18 @@ pub(crate) fn show_properties_panel(ui: &mut egui::Ui, ctx: MdlPropertiesContext
                                     if es { "Escala:" } else { "Extent:" },
                                     format!("{dx:.1}×{dz:.1}×{dy:.1} u ({:.2} m)", dy * 0.0254),
                                 );
+                                if model.ext.mesh_stats.surface_area > 0.0 {
+                                    row(
+                                        ui,
+                                        if es { "Área C++:" } else { "Area (C++):" },
+                                        format!(
+                                            "{:.1} u² ({:.2} m² · arista {:.2}u)",
+                                            model.ext.mesh_stats.surface_area,
+                                            model.ext.mesh_stats.surface_area * 0.00064516,
+                                            model.ext.mesh_stats.avg_edge_length
+                                        ),
+                                    );
+                                }
                                 row(ui, "Flags:", format!("0x{:08X}", model.ext.flags as u32));
                                 row(
                                     ui,

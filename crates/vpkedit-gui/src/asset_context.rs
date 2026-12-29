@@ -1,6 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use vpkedit_core::mdl::{parse_studio_model, BakedModel};
 use vpkedit_core::PackFile;
 
@@ -25,9 +26,41 @@ impl AssetSource {
     }
 }
 
+pub(crate) struct MountedVpkCache {
+    pub name: String,
+    pub pack: PackFile,
+    pub ci_index: HashMap<String, String>,
+}
+
+fn open_mounted_vpk_cached(vp: &Path, name: String) -> Option<Arc<MountedVpkCache>> {
+    static CACHE: OnceLock<Mutex<HashMap<String, Option<Arc<MountedVpkCache>>>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+    let key = vp.to_string_lossy().replace('\\', "/").to_ascii_lowercase();
+    if let Ok(guard) = cache.lock() {
+        if let Some(hit) = guard.get(&key) {
+            return hit.clone();
+        }
+    }
+    let built = PackFile::open(vp, None).ok().map(|pk| {
+        let mut ci_index = HashMap::with_capacity(pk.entries().len());
+        for orig_k in pk.entries().keys() {
+            ci_index.insert(orig_k.to_ascii_lowercase(), orig_k.clone());
+        }
+        Arc::new(MountedVpkCache {
+            name,
+            pack: pk,
+            ci_index,
+        })
+    });
+    if let Ok(mut guard) = cache.lock() {
+        guard.insert(key, built.clone());
+    }
+    built
+}
+
 pub struct LinkedAssetContext {
     search_dirs: Vec<PathBuf>,
-    mounted_vpks: Vec<(String, PackFile)>,
+    mounted_vpks: Vec<Arc<MountedVpkCache>>,
 }
 
 impl LinkedAssetContext {
@@ -201,14 +234,15 @@ impl LinkedAssetContext {
                     if !seen_vpks.insert(key) {
                         continue;
                     }
-                    if let Ok(pk) = PackFile::open(&vp, None) {
-                        let vname = vp
-                            .parent()
+                    if let Some(cached) = open_mounted_vpk_cached(&vp, {
+                        let fname = vp.file_name().and_then(|s| s.to_str()).unwrap_or("pak01_dir.vpk");
+                        vp.parent()
                             .and_then(|par| par.file_name())
                             .and_then(|s| s.to_str())
-                            .map(|d| format!("{d}/{}", vp.file_name().and_then(|s| s.to_str()).unwrap_or("pak01_dir.vpk")))
-                            .unwrap_or_else(|| pk.truncated_filename());
-                        mounted_vpks.push((vname, pk));
+                            .map(|d| format!("{d}/{fname}"))
+                            .unwrap_or_else(|| fname.to_string())
+                    }) {
+                        mounted_vpks.push(cached);
                     }
                 }
             }
@@ -259,9 +293,14 @@ impl LinkedAssetContext {
             }
         }
 
-        for (vname, pk) in &self.mounted_vpks {
-            if let Some(b) = read_pack_ci(pk, &clean) {
-                return Some((b, AssetSource::MountedVpk(vname.clone())));
+        for entry in &self.mounted_vpks {
+            if let Ok(b) = entry.pack.read_entry(&clean) {
+                return Some((b, AssetSource::MountedVpk(entry.name.clone())));
+            }
+            if let Some(orig) = entry.ci_index.get(&lower) {
+                if let Ok(b) = entry.pack.read_entry(orig) {
+                    return Some((b, AssetSource::MountedVpk(entry.name.clone())));
+                }
             }
         }
 
@@ -297,10 +336,16 @@ impl LinkedAssetContext {
 }
 
 pub fn read_pack_ci(pack: &PackFile, path: &str) -> Option<Vec<u8>> {
-    if let Ok(b) = pack.read_entry(path) {
+    let clean = path.replace('\\', "/");
+    if let Ok(b) = pack.read_entry(&clean) {
         return Some(b);
     }
-    let lower = path.replace('\\', "/").to_ascii_lowercase();
+    let lower = clean.to_ascii_lowercase();
+    if lower != clean {
+        if let Ok(b) = pack.read_entry(&lower) {
+            return Some(b);
+        }
+    }
     if let Some(found) = pack.entries().keys().find(|k| k.to_ascii_lowercase() == lower) {
         return pack.read_entry(found).ok();
     }

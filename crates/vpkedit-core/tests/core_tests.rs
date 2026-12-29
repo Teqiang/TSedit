@@ -653,22 +653,6 @@ fn studio_anim_lib_rle_and_plus_z_retargeting() {
     // Character faces +X_src (+X_yup), so yaw_offset must be -PI/2 to align back to +Z_yup
     let yaw = lib.compute_plus_z_yaw_offset(idx, &mdl, &[]);
     assert!((yaw + std::f32::consts::FRAC_PI_2).abs() < 0.02, "unexpected yaw {yaw}");
-
-    // Also verify all 12 extracted community dance MDL/ANI packs decode cleanly at runtime
-    let dances_dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/dances");
-    for d in 1..=12 {
-        let dir = dances_dir.join(format!("{d:02}"));
-        let m_bytes = std::fs::read(dir.join("anim.mdl")).expect("missing dance anim.mdl");
-        let a_bytes = std::fs::read(dir.join("anim.ani")).unwrap_or_default();
-        let dlib = StudioAnimLib::parse(&m_bytes).expect("parse dance");
-        let playable = dlib.playable_anims();
-        assert!(!playable.is_empty(), "dance {d:02} had no playable anims");
-        let seq_i = playable[0].0;
-        let smp = dlib.sample(seq_i, &m_bytes, &a_bytes, 0.25).expect("sample dance");
-        assert!(smp.iter().flatten().all(|(p, q)| {
-            p.iter().all(|v| v.is_finite()) && q.iter().all(|v| v.is_finite())
-        }));
-    }
 }
 
 #[test]

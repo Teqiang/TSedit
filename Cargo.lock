@@ -4509,6 +4509,7 @@ dependencies = [
  "aes",
  "byteorder",
  "cbc",
+ "cc",
  "crc32fast",
  "flate2",
  "lzma-rs",

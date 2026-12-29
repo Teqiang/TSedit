@@ -3,6 +3,7 @@ compile_error!("TSedit supports Windows (7/10/11) and Linux.");
 
 pub mod addoninfo;
 pub mod bsp;
+pub mod cpp_bridge;
 pub mod dmx;
 pub mod error;
 pub mod kv1;
