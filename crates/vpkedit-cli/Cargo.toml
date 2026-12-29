@@ -1,0 +1,17 @@
+[package]
+name = "vpkedit-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[[bin]]
+name = "tseditcli"
+path = "src/main.rs"
+
+[dependencies]
+vpkedit-core = { path = "../vpkedit-core" }
+clap = { version = "4.5", features = ["derive"] }
+indicatif = "0.17"
+
+[target.'cfg(windows)'.build-dependencies]
+cc = "1"

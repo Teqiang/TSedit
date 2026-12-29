@@ -1,0 +1,396 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[cfg(not(any(windows, target_os = "linux")))]
+compile_error!("TSedit Installer supports Windows (7/10/11) and Linux.");
+
+use eframe::egui::{self, Color32, ColorImage, CornerRadius, Margin, Stroke, TextureHandle, TextureOptions};
+use flate2::read::GzDecoder;
+use std::fs;
+use std::io::Read;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::sync::Arc;
+
+static BANNER_BYTES: &[u8] = include_bytes!("../../../assets/tsedit_banner.jpg");
+static LOGO_ICO_BYTES: &[u8] = include_bytes!("../../../assets/logo.ico");
+static LOGO_PNG_BYTES: &[u8] = include_bytes!("../../../assets/logo.png");
+static TSEDIT_EXE_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tsedit.exe.gz"));
+static TSEDITCLI_EXE_GZ: &[u8] = include_bytes!(concat!(env!("OUT_DIR"), "/tseditcli.exe.gz"));
+
+fn load_app_icon() -> Option<Arc<egui::IconData>> {
+    let img = image::load_from_memory(LOGO_PNG_BYTES).ok()?;
+    let rgba = img.to_rgba8();
+    Some(Arc::new(egui::IconData {
+        rgba: rgba.as_raw().clone(),
+        width: rgba.width(),
+        height: rgba.height(),
+    }))
+}
+
+fn default_install_dir() -> PathBuf {
+    #[cfg(windows)]
+    {
+        dirs::data_local_dir()
+            .unwrap_or_else(|| PathBuf::from(r"C:\TSedit"))
+            .join("Programs")
+            .join("TSedit")
+    }
+    #[cfg(not(windows))]
+    {
+        dirs::data_local_dir()
+            .unwrap_or_else(|| {
+                std::env::var_os("HOME")
+                    .map(PathBuf::from)
+                    .unwrap_or_else(|| PathBuf::from("/opt"))
+                    .join(".local/share")
+            })
+            .join("TSedit")
+    }
+}
+
+struct InstallerApp {
+    banner: Option<TextureHandle>,
+    install_dir: String,
+    create_desktop_shortcut: bool,
+    create_start_menu: bool,
+    launch_after: bool,
+    status: Option<(bool, String)>,
+}
+
+impl InstallerApp {
+    fn new() -> Self {
+        Self {
+            banner: None,
+            install_dir: default_install_dir().to_string_lossy().to_string(),
+            create_desktop_shortcut: true,
+            create_start_menu: true,
+            launch_after: true,
+            status: None,
+        }
+    }
+
+    fn ensure_banner(&mut self, ctx: &egui::Context) {
+        if self.banner.is_none() {
+            if let Ok(img) = image::load_from_memory(BANNER_BYTES) {
+                let rgba = img.to_rgba8();
+                let ci = ColorImage::from_rgba_unmultiplied(
+                    [rgba.width() as usize, rgba.height() as usize],
+                    rgba.as_raw(),
+                );
+                let opts = TextureOptions {
+                    magnification: egui::TextureFilter::Linear,
+                    minification: egui::TextureFilter::Linear,
+                    ..Default::default()
+                };
+                self.banner = Some(ctx.load_texture("installer_banner", ci, opts));
+            }
+        }
+    }
+
+    fn extract_payload(&self, target_dir: &Path, portable_only: bool) -> Result<PathBuf, String> {
+        if TSEDIT_EXE_GZ.is_empty() {
+            return Err("Payload not embedded in this build.".into());
+        }
+        fs::create_dir_all(target_dir).map_err(|e| format!("Could not create folder: {e}"))?;
+
+        let decompress_to = |gz: &[u8], out_path: &Path| -> Result<(), String> {
+            let mut dec = GzDecoder::new(gz);
+            let mut out = Vec::new();
+            dec.read_to_end(&mut out)
+                .map_err(|e| format!("Decompression error for {}: {e}", out_path.display()))?;
+            fs::write(out_path, out)
+                .map_err(|e| format!("Write error for {}: {e}", out_path.display()))
+        };
+
+        let (gui_name, cli_name) = if cfg!(windows) {
+            ("tsedit.exe", "tseditcli.exe")
+        } else {
+            ("tsedit", "tseditcli")
+        };
+
+        let exe_path = target_dir.join(gui_name);
+        decompress_to(TSEDIT_EXE_GZ, &exe_path)?;
+        if !TSEDITCLI_EXE_GZ.is_empty() {
+            decompress_to(TSEDITCLI_EXE_GZ, &target_dir.join(cli_name))?;
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            if let Ok(meta) = fs::metadata(&exe_path) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = fs::set_permissions(&exe_path, perms);
+            }
+            let cli_path = target_dir.join(cli_name);
+            if let Ok(meta) = fs::metadata(&cli_path) {
+                let mut perms = meta.permissions();
+                perms.set_mode(0o755);
+                let _ = fs::set_permissions(&cli_path, perms);
+            }
+        }
+        let _ = fs::write(target_dir.join("tsedit_banner.jpg"), BANNER_BYTES);
+        let ico_path = target_dir.join("tsedit.ico");
+        let _ = fs::write(&ico_path, LOGO_ICO_BYTES);
+        let png_path = target_dir.join("tsedit.png");
+        let _ = fs::write(&png_path, LOGO_PNG_BYTES);
+
+        if !portable_only {
+            #[cfg(windows)]
+            {
+                if self.create_desktop_shortcut {
+                    if let Some(desktop) = dirs::desktop_dir() {
+                        let lnk = desktop.join("TSedit.lnk");
+                        let _ = create_windows_shortcut(&lnk, &exe_path, target_dir, &ico_path);
+                    }
+                }
+                if self.create_start_menu {
+                    if let Some(data_dir) = dirs::data_dir() {
+                        let sm_dir = data_dir
+                            .join("Microsoft")
+                            .join("Windows")
+                            .join("Start Menu")
+                            .join("Programs")
+                            .join("TSedit");
+                        let _ = fs::create_dir_all(&sm_dir);
+                        let lnk = sm_dir.join("TSedit.lnk");
+                        let _ = create_windows_shortcut(&lnk, &exe_path, target_dir, &ico_path);
+                    }
+                }
+            }
+            #[cfg(target_os = "linux")]
+            {
+                install_linux_desktop_entries(
+                    &exe_path,
+                    &target_dir.join(cli_name),
+                    &png_path,
+                    self.create_desktop_shortcut,
+                    self.create_start_menu,
+                );
+            }
+        }
+        Ok(exe_path)
+    }
+}
+
+#[cfg(windows)]
+fn create_windows_shortcut(
+    lnk_path: &Path,
+    target_exe: &Path,
+    work_dir: &Path,
+    icon_path: &Path,
+) -> std::io::Result<()> {
+    let esc = |p: &Path| p.to_string_lossy().replace('\'', "''");
+    let script = format!(
+        "$s=(New-Object -ComObject WScript.Shell).CreateShortcut('{}');$s.TargetPath='{}';$s.WorkingDirectory='{}';$s.IconLocation='{}';$s.Description='TSedit - Advanced VPK File Explorer';$s.Save()",
+        esc(lnk_path),
+        esc(target_exe),
+        esc(work_dir),
+        esc(icon_path),
+    );
+    Command::new("powershell")
+        .args(["-NoProfile", "-WindowStyle", "Hidden", "-Command", &script])
+        .status()
+        .map(|_| ())
+}
+
+#[cfg(target_os = "linux")]
+fn install_linux_desktop_entries(
+    exe_path: &Path,
+    cli_path: &Path,
+    icon_png: &Path,
+    desktop_entry: bool,
+    menu_entry: bool,
+) {
+    use std::os::unix::fs::PermissionsExt;
+    let home = std::env::var_os("HOME").map(PathBuf::from);
+    if let Some(ref h) = home {
+        let local_bin = h.join(".local/bin");
+        let _ = fs::create_dir_all(&local_bin);
+        for (src, name) in [(exe_path, "tsedit"), (cli_path, "tseditcli")] {
+            if src.is_file() {
+                let dst = local_bin.join(name);
+                let _ = fs::remove_file(&dst);
+                let _ = std::os::unix::fs::symlink(src, &dst);
+            }
+        }
+    }
+    let desktop_contents = format!(
+        "[Desktop Entry]\nType=Application\nName=TSedit\nComment=Advanced VPK File Explorer & Source Studio\nExec=\"{}\" %F\nIcon={}\nTerminal=false\nCategories=Development;Utility;Game;\nStartupNotify=true\n",
+        exe_path.display(),
+        icon_png.display()
+    );
+    if menu_entry {
+        if let Some(data_dir) = dirs::data_local_dir() {
+            let apps = data_dir.join("applications");
+            let _ = fs::create_dir_all(&apps);
+            let _ = fs::write(apps.join("tsedit.desktop"), &desktop_contents);
+        }
+    }
+    if desktop_entry {
+        if let Some(desk) = dirs::desktop_dir() {
+            let _ = fs::create_dir_all(&desk);
+            let dp = desk.join("TSedit.desktop");
+            if fs::write(&dp, &desktop_contents).is_ok() {
+                if let Ok(meta) = fs::metadata(&dp) {
+                    let mut perms = meta.permissions();
+                    perms.set_mode(0o755);
+                    let _ = fs::set_permissions(&dp, perms);
+                }
+            }
+        }
+    }
+}
+
+impl eframe::App for InstallerApp {
+    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        self.ensure_banner(ctx);
+        let mut visuals = egui::Visuals::dark();
+        visuals.panel_fill = Color32::from_rgb(17, 20, 26);
+        visuals.window_fill = Color32::from_rgb(22, 26, 33);
+        ctx.set_visuals(visuals);
+
+        egui::CentralPanel::default()
+            .frame(egui::Frame::NONE.fill(Color32::from_rgb(17, 20, 26)).inner_margin(Margin::same(14)))
+            .show(ctx, |ui| {
+                if let Some(ref tex) = self.banner {
+                    let w = ui.available_width().max(320.0);
+                    let sz = tex.size_vec2();
+                    let aspect = if sz.y > 0.0 { sz.x / sz.y } else { 3.0 };
+                    let h = (w / aspect).clamp(130.0, 200.0);
+                    let (rect, _) = ui.allocate_exact_size(egui::vec2(w, h), egui::Sense::hover());
+                    let painter = ui.painter_at(rect);
+                    painter.image(
+                        tex.id(),
+                        rect,
+                        egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+                        Color32::WHITE,
+                    );
+                    painter.rect_stroke(
+                        rect,
+                        CornerRadius::same(8),
+                        Stroke::new(1.0_f32, Color32::from_rgb(56, 63, 76)),
+                        egui::StrokeKind::Inside,
+                    );
+                }
+
+                ui.add_space(10.0);
+                egui::Frame::NONE
+                    .fill(Color32::from_rgb(24, 28, 36))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(46, 52, 64)))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(12))
+                    .show(ui, |ui| {
+                        ui.label(
+                            egui::RichText::new("Instalador y Extractor Portable — TSedit v0.5 (BETA)")
+                                .strong()
+                                .size(15.0)
+                                .color(Color32::from_rgb(242, 245, 250)),
+                        );
+                        ui.add_space(4.0);
+                        ui.label(
+                            egui::RichText::new("Instala TSedit directamente en tu PC o extrae una copia portable lista para usar en cualquier carpeta.")
+                                .size(12.0)
+                                .color(Color32::from_rgb(180, 190, 206)),
+                        );
+                        ui.add_space(8.0);
+                        ui.horizontal(|ui| {
+                            ui.label("Carpeta de destino:");
+                            let edit_w = (ui.available_width() - 90.0).max(160.0);
+                            ui.add(egui::TextEdit::singleline(&mut self.install_dir).desired_width(edit_w));
+                            if ui.button("Elegir...").clicked() {
+                                if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                                    self.install_dir = dir.to_string_lossy().to_string();
+                                }
+                            }
+                        });
+                        ui.add_space(6.0);
+                        ui.horizontal_wrapped(|ui| {
+                            ui.checkbox(&mut self.create_desktop_shortcut, "Acceso directo en Escritorio");
+                            ui.checkbox(&mut self.create_start_menu, "Acceso directo en Menú Inicio");
+                            ui.checkbox(&mut self.launch_after, "Abrir TSedit al terminar");
+                        });
+                    });
+
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    let install_btn = egui::Button::new(
+                        egui::RichText::new("Instalar en el PC")
+                            .strong()
+                            .size(13.5)
+                            .color(Color32::from_rgb(16, 16, 18)),
+                    )
+                    .fill(Color32::from_rgb(240, 142, 34))
+                    .corner_radius(CornerRadius::same(6))
+                    .min_size(egui::vec2(180.0, 34.0));
+                    if ui.add(install_btn).clicked() {
+                        let dst = PathBuf::from(self.install_dir.trim());
+                        match self.extract_payload(&dst, false) {
+                            Ok(exe) => {
+                                self.status = Some((true, format!("Instalado correctamente en {}", dst.display())));
+                                if self.launch_after {
+                                    let _ = Command::new(&exe).current_dir(&dst).spawn();
+                                }
+                            }
+                            Err(e) => self.status = Some((false, e)),
+                        }
+                    }
+
+                    let port_btn = egui::Button::new(
+                        egui::RichText::new("Extraer Portable en carpeta...")
+                            .strong()
+                            .size(13.0)
+                            .color(Color32::from_rgb(235, 240, 248)),
+                    )
+                    .fill(Color32::from_rgb(38, 44, 56))
+                    .stroke(Stroke::new(1.0_f32, Color32::from_rgb(76, 86, 104)))
+                    .corner_radius(CornerRadius::same(6))
+                    .min_size(egui::vec2(210.0, 34.0));
+                    if ui.add(port_btn).clicked() {
+                        if let Some(dir) = rfd::FileDialog::new().pick_folder() {
+                            match self.extract_payload(&dir, true) {
+                                Ok(exe) => {
+                                    self.status = Some((true, format!("Portable extraído en {}", dir.display())));
+                                    if self.launch_after {
+                                        let _ = Command::new(&exe).current_dir(&dir).spawn();
+                                    }
+                                }
+                                Err(e) => self.status = Some((false, e)),
+                            }
+                        }
+                    }
+                });
+
+                if let Some((ok, ref msg)) = self.status {
+                    ui.add_space(8.0);
+                    let col = if ok {
+                        Color32::from_rgb(80, 210, 130)
+                    } else {
+                        Color32::from_rgb(245, 95, 105)
+                    };
+                    ui.label(egui::RichText::new(msg).strong().size(12.2).color(col));
+                }
+            });
+    }
+}
+
+fn main() -> eframe::Result<()> {
+    let mut viewport = egui::ViewportBuilder::default()
+        .with_title("TSedit v0.5 (BETA) — Instalador y Portable")
+        .with_inner_size([600.0, 405.0])
+        .with_resizable(false);
+    if let Some(icon) = load_app_icon() {
+        viewport = viewport.with_icon(icon);
+    }
+    let mut wgpu_opts = eframe::egui_wgpu::WgpuConfiguration::default();
+    if let eframe::egui_wgpu::WgpuSetup::CreateNew(ref mut create_new) = wgpu_opts.wgpu_setup {
+        create_new.instance_descriptor.backends = eframe::egui_wgpu::wgpu::Backends::from_env()
+            .unwrap_or(eframe::egui_wgpu::wgpu::Backends::PRIMARY | eframe::egui_wgpu::wgpu::Backends::GL);
+    }
+    let options = eframe::NativeOptions {
+        viewport,
+        renderer: eframe::Renderer::Wgpu,
+        wgpu_options: wgpu_opts,
+        ..Default::default()
+    };
+    eframe::run_native("TSedit Setup", options, Box::new(|_| Ok(Box::new(InstallerApp::new()))))
+}
