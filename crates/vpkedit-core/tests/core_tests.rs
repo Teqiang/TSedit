@@ -53,7 +53,9 @@ fn vpk_v2_create_sign_verify_roundtrip() {
     )
     .unwrap();
 
-    let (priv_key, _pub_key) = generate_keypair_files(&dir.join("testkey")).unwrap();
+    let (priv_key, pub_key) = generate_keypair_files(&dir.join("testkey.privatekey.vdf")).unwrap();
+    assert!(priv_key.file_name().unwrap().to_string_lossy() == "testkey.privatekey.vdf");
+    assert!(pub_key.file_name().unwrap().to_string_lossy() == "testkey.publickey.vdf");
     pack.sign_with_key(&priv_key).unwrap();
 
     let reopened = PackFile::open(&vpk_path, None).unwrap();
@@ -65,6 +67,14 @@ fn vpk_v2_create_sign_verify_roundtrip() {
     assert!(reopened.verify_signature());
     let text = reopened.read_text_entry("materials/test/sample.vmt").unwrap();
     assert!(text.contains("LightmappedGeneric"));
+
+    // Corrupt a byte in the signed directory VPK and confirm verification detects it
+    let mut raw = std::fs::read(&vpk_path).unwrap();
+    let idx = raw.len().saturating_sub(80);
+    raw[idx] ^= 0xFF;
+    std::fs::write(&vpk_path, &raw).unwrap();
+    let tampered = PackFile::open(&vpk_path, None).unwrap();
+    assert!(!tampered.verify_signature());
     let _ = std::fs::remove_dir_all(&dir);
 }
 

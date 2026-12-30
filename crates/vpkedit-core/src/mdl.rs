@@ -1570,8 +1570,8 @@ impl BakedModel {
         let mut trackers = Vec::new();
         for eb in &self.eyeballs {
             let bi = eb.bone;
-            // Apply lateral z_offset along bone-local Z (anatomical center of eye socket)
-            let eye_org_src = [eb.org_src[0], eb.org_src[1], eb.org_src[2] + eb.z_offset];
+            // Source mstudioeyeball_t::org IS the anatomical center in bone space; z_offset is tangent yaw divergence (not vertical Z).
+            let eye_org_src = eb.org_src;
             let (pos, fwd, up) = if bi >= 0
                 && (bi as usize) < posed_bones_yup.len()
                 && (bi as usize) < posed_axes_yup.len()
@@ -1700,16 +1700,17 @@ impl BakedModel {
                 if forward_dot <= 0.15 {
                     (eye, 0.0, 0.0)
                 } else {
+                    let front_fade = ((forward_dot - 0.15) / 0.25).clamp(0.0, 1.0);
                     let max_eye_sin = if self.ext.max_eye_deflection_cos > 0.01 && self.ext.max_eye_deflection_cos < 0.999 {
                         (1.0 - self.ext.max_eye_deflection_cos * self.ext.max_eye_deflection_cos)
                             .max(0.01)
                             .sqrt()
-                            .clamp(0.10, 0.55)
+                            .clamp(0.10, 0.24)
                     } else {
-                        0.28
+                        0.22
                     };
-                    let sx = dot3(to_cam, eye.right).clamp(-max_eye_sin, max_eye_sin);
-                    let sy = dot3(to_cam, eye.up).clamp(-0.18, 0.18);
+                    let sx = (dot3(to_cam, eye.right) * front_fade).clamp(-max_eye_sin, max_eye_sin);
+                    let sy = (dot3(to_cam, eye.up) * front_fade).clamp(-0.14, 0.14);
                     (eye, sx, sy)
                 }
             })
@@ -1721,13 +1722,35 @@ impl BakedModel {
             let mut u_max = f32::MIN;
             let mut v_min = f32::MAX;
             let mut v_max = f32::MIN;
+            let mut per_eye_sum_p = vec![[0.0f32; 3]; deflections.len()];
+            let mut per_eye_sum_u = vec![0.0f32; deflections.len()];
+            let mut per_eye_cnt = vec![0usize; deflections.len()];
+
             for &idx in &self.meshes[mi].indices {
                 let vi = idx as usize;
-                if let Some(bv) = self.vertices.get(vi) {
+                if let (Some(bv), Some(pv)) = (self.vertices.get(vi), verts.get(vi)) {
                     u_min = u_min.min(bv.uv[0]);
                     u_max = u_max.max(bv.uv[0]);
                     v_min = v_min.min(bv.uv[1]);
                     v_max = v_max.max(bv.uv[1]);
+                    let vp = pv.pos;
+                    let mut best_ei = 0usize;
+                    let mut best_d2 = f32::MAX;
+                    for (ei, (eye, _, _)) in deflections.iter().enumerate() {
+                        let dx = vp[0] - eye.pos[0];
+                        let dy = vp[1] - eye.pos[1];
+                        let dz = vp[2] - eye.pos[2];
+                        let d2 = dx * dx + dy * dy + dz * dz;
+                        if d2 < best_d2 {
+                            best_d2 = d2;
+                            best_ei = ei;
+                        }
+                    }
+                    per_eye_sum_p[best_ei][0] += vp[0];
+                    per_eye_sum_p[best_ei][1] += vp[1];
+                    per_eye_sum_p[best_ei][2] += vp[2];
+                    per_eye_sum_u[best_ei] += bv.uv[0];
+                    per_eye_cnt[best_ei] += 1;
                 }
             }
             let u_span = (u_max - u_min).max(0.0);
@@ -1743,6 +1766,45 @@ impl BakedModel {
                     && v_min >= -0.05
                     && v_max <= 1.05);
             let is_atlas_sheet = is_authored_unit_uv && (u_span < 0.45 && v_span < 0.45);
+
+            // Compute per-eye posed centroid & UV-vs-right polarity so mirrored eye UVs never cross
+            let mut per_eye_center = Vec::with_capacity(deflections.len());
+            let mut per_eye_u_grad = vec![0.0f32; deflections.len()];
+            for (ei, (eye, _, _)) in deflections.iter().enumerate() {
+                let c = per_eye_cnt[ei].max(1) as f32;
+                let cent = [
+                    per_eye_sum_p[ei][0] / c,
+                    per_eye_sum_p[ei][1] / c,
+                    per_eye_sum_p[ei][2] / c,
+                ];
+                per_eye_center.push(cent);
+                let _ = (eye, c);
+            }
+            if is_authored_unit_uv {
+                for &idx in &self.meshes[mi].indices {
+                    let vi = idx as usize;
+                    if let (Some(bv), Some(pv)) = (self.vertices.get(vi), verts.get(vi)) {
+                        let vp = pv.pos;
+                        let mut best_ei = 0usize;
+                        let mut best_d2 = f32::MAX;
+                        for (ei, (eye, _, _)) in deflections.iter().enumerate() {
+                            let dx = vp[0] - eye.pos[0];
+                            let dy = vp[1] - eye.pos[1];
+                            let dz = vp[2] - eye.pos[2];
+                            let d2 = dx * dx + dy * dy + dz * dz;
+                            if d2 < best_d2 {
+                                best_d2 = d2;
+                                best_ei = ei;
+                            }
+                        }
+                        let c = per_eye_cnt[best_ei].max(1) as f32;
+                        let u_mean = per_eye_sum_u[best_ei] / c;
+                        let cent = per_eye_center[best_ei];
+                        let rel_r = dot3([vp[0] - cent[0], vp[1] - cent[1], vp[2] - cent[2]], deflections[best_ei].0.right);
+                        per_eye_u_grad[best_ei] += (bv.uv[0] - u_mean) * rel_r;
+                    }
+                }
+            }
 
             for &idx in &self.meshes[mi].indices {
                 let vi = idx as usize;
@@ -1764,8 +1826,9 @@ impl BakedModel {
                 }
                 let (eye, sx, sy) = deflections[best_ei];
                 if is_authored_unit_uv {
-                    let shift_scale = if is_atlas_sheet { 0.08 } else { 0.14 };
-                    let du = (-sx / 0.34) * (u_span * shift_scale);
+                    let shift_scale = if is_atlas_sheet { 0.075 } else { 0.13 };
+                    let u_sign = if per_eye_u_grad[best_ei] < -1e-6 { 1.0 } else { -1.0 };
+                    let du = u_sign * (sx / 0.34) * (u_span * shift_scale);
                     let dv = (sy / 0.26) * (v_span * shift_scale);
                     let orig_uv = self.vertices[vi].uv;
                     verts[vi].uv = [
@@ -1774,16 +1837,22 @@ impl BakedModel {
                     ];
                 } else {
                     // Source Engine EyeRefract / eyes tangent-plane projection for non-unit / UDIM meshes.
-                    // Valve L4D2/HL2 iris textures fill ~42% of UV width (r ≈ 0.21), so `iris_scale * 0.56`
-                    // maps the iris to realistic anatomical eye proportions without shrinking or ovalizing.
+                    // Re-center against the posed geometric eyeball cluster when eb.org_src drifts off-center
+                    // so characters never go cross-eyed at rest or during tracking.
+                    let cent = per_eye_center[best_ei];
+                    let cent_offset_r = dot3([cent[0] - eye.pos[0], cent[1] - eye.pos[1], cent[2] - eye.pos[2]], eye.right);
+                    let cent_offset_u = dot3([cent[0] - eye.pos[0], cent[1] - eye.pos[1], cent[2] - eye.pos[2]], eye.up);
+                    let use_cent = per_eye_cnt[best_ei] >= 6
+                        && (cent_offset_r.abs() > eye.radius * 0.06 || cent_offset_u.abs() > eye.radius * 0.12);
+                    let anchor = if use_cent { cent } else { eye.pos };
                     let rel = [
-                        vp[0] - eye.pos[0],
-                        vp[1] - eye.pos[1],
-                        vp[2] - eye.pos[2],
+                        vp[0] - anchor[0],
+                        vp[1] - anchor[1],
+                        vp[2] - anchor[2],
                     ];
                     let proj_scale = eye.iris_scale * 0.56;
-                    let gaze_u = sx * eye.radius * 0.44;
-                    let gaze_v = sy * eye.radius * 0.30;
+                    let gaze_u = sx * eye.radius * 0.38;
+                    let gaze_v = sy * eye.radius * 0.26;
                     let u = (0.5 + (dot3(rel, eye.right) - gaze_u) * proj_scale).clamp(0.01, 0.99);
                     let v = (0.5 - (dot3(rel, eye.up) - gaze_v) * proj_scale).clamp(0.01, 0.99);
                     verts[vi].uv = [u, v];

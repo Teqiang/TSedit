@@ -9,7 +9,18 @@ fn main() {
 
     let manifest_dir = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let workspace_root = Path::new(&manifest_dir).parent().unwrap().parent().unwrap();
-    let release_dir = workspace_root.join("target").join("release");
+    let target_triple = std::env::var("TARGET").unwrap_or_default();
+    let host_triple = std::env::var("HOST").unwrap_or_default();
+    let target_release = workspace_root.join("target").join(&target_triple).join("release");
+    let default_release = workspace_root.join("target").join("release");
+    let gui_bin_name = if cfg!(windows) { "tsedit.exe" } else { "tsedit" };
+    let release_dir = if target_release.join(gui_bin_name).is_file() {
+        target_release
+    } else if target_triple != host_triple && target_release.is_dir() {
+        target_release
+    } else {
+        default_release
+    };
     let out_dir_str = std::env::var("OUT_DIR").unwrap();
     let out_dir = Path::new(&out_dir_str);
 
@@ -55,6 +66,22 @@ fn main() {
                     println!("cargo:rustc-link-arg-bins={}", obj_path.display());
                 }
             }
+            let win7_asm = workspace_root.join("assets").join("win7_compat_x86.asm");
+            println!("cargo:rerun-if-changed={}", win7_asm.display());
+            if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86") && win7_asm.exists() {
+                let x86_obj = out_dir.join("win7_compat_x86.obj");
+                let ml_exe = build.get_compiler().path().with_file_name("ml.exe");
+                if let Ok(st) = std::process::Command::new(ml_exe)
+                    .args(["/nologo", "/c", "/coff", "/safeseh"])
+                    .arg(format!("/Fo{}", x86_obj.display()))
+                    .arg(&win7_asm)
+                    .status()
+                {
+                    if st.success() && x86_obj.exists() {
+                        println!("cargo:rustc-link-arg-bins={}", x86_obj.display());
+                    }
+                }
+            }
         }
 
         let logo_ico = workspace_root.join("assets").join("logo.ico");
@@ -68,7 +95,7 @@ fn main() {
                 }
             }
             res.set("ProductName", "TSedit Setup & Portable");
-            res.set("FileDescription", "TSedit v0.5 (BETA) Installer & Portable Extractor");
+            res.set("FileDescription", "TSedit v0.6 (BETA) Installer & Portable Extractor");
             res.set("CompanyName", "Teqiang");
             let _ = res.compile();
         }

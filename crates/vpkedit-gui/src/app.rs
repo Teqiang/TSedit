@@ -12,8 +12,10 @@ use crate::dmx_preview::DmxPreview;
 use crate::hex_preview::HexPreview;
 use crate::i18n::tr;
 use crate::icons::{IconAtlas, IconKind};
+use crate::live_monitor::LiveMonitorReporter;
 use crate::mdl_preview::MdlPreview;
-use crate::options::{AppLanguage, AppOptions, AppTheme, DiscordLocale, DiscordPrivacyMode};
+use crate::options::{AppLanguage, AppOptions, AppTheme, DiscordLocale, DiscordPrivacyMode, MonitorConsent};
+use crate::pcf_preview::PcfPreview;
 use crate::res_preview::ResPreview;
 use crate::steam_art::{draw_steam_library_card, SteamArtCache, SteamCardAction};
 use crate::text_preview::TextPreview;
@@ -53,6 +55,7 @@ enum ActivePreview {
     Dll,
     Audio,
     Dmx,
+    Pcf,
     VCrypt,
 }
 
@@ -99,6 +102,7 @@ struct WorkspaceTab {
     dll_preview: DllPreview,
     audio_preview: AudioPreview,
     dmx_preview: DmxPreview,
+    pcf_preview: PcfPreview,
     vcrypt_preview: VCryptPreview,
     active_preview: ActivePreview,
     info_text: String,
@@ -133,6 +137,7 @@ impl WorkspaceTab {
             dll_preview: DllPreview::new(),
             audio_preview: AudioPreview::new(),
             dmx_preview: DmxPreview::new(),
+            pcf_preview: PcfPreview::new(),
             vcrypt_preview: VCryptPreview::new(),
             active_preview: ActivePreview::Empty,
             info_text: String::new(),
@@ -421,6 +426,24 @@ impl WorkspaceTab {
             return;
         }
 
+        if ext == ".pcf" {
+            match pack.read_entry(&clean) {
+                Ok(bytes) => {
+                    self.pcf_preview.load(
+                        &clean,
+                        &bytes,
+                        pack.is_read_only(),
+                        Some(pack),
+                        self.linked_assets.as_ref(),
+                        Some(ctx),
+                    );
+                    self.active_preview = ActivePreview::Pcf;
+                }
+                Err(e) => self.show_error_preview(&format!("Failed to load PCF: {e}")),
+            }
+            return;
+        }
+
         if matches!(
             ext.as_str(),
             ".dmx"
@@ -429,7 +452,6 @@ impl WorkspaceTab {
                 | ".sfm_settings"
                 | ".sfm_session"
                 | ".sfm_trackgroup"
-                | ".pcf"
                 | ".gui"
                 | ".schema"
                 | ".preset"
@@ -442,18 +464,7 @@ impl WorkspaceTab {
                 | ".world"
                 | ".worldnode"
         ) {
-            if matches!(ext.as_str(), ".dll" | ".exe" | ".asi" | ".so") {
             match pack.read_entry(&clean) {
-                Ok(bytes) => {
-                    self.dll_preview.load(&clean, bytes, pack.is_read_only());
-                    self.active_preview = ActivePreview::Dll;
-                }
-                Err(e) => self.show_error_preview(&format!("Failed to load DLL/PE: {e}")),
-            }
-            return;
-        }
-
-        match pack.read_entry(&clean) {
                 Ok(bytes) => {
                     self.dmx_preview.load(&bytes);
                     self.active_preview = ActivePreview::Dmx;
@@ -709,9 +720,13 @@ pub struct VpkEditApp {
     pending_pack_load: Option<PendingPackLoad>,
     pending_open_queue: std::collections::VecDeque<PathBuf>,
     discord_rpc: DiscordRpcClient,
-    last_discord_presence: (bool, String, String, String),
+    last_discord_presence: (bool, bool, String, String, String),
     discord_config_open: bool,
     discord_client_id_draft: String,
+    live_monitor: LiveMonitorReporter,
+    monitor_config_open: bool,
+    monitor_alias_draft: String,
+    monitor_relay_draft: String,
     updater: UpdateChecker,
 }
 
@@ -744,11 +759,17 @@ impl VpkEditApp {
             });
         }
 
+        let passive_discord_identity =
+            options.monitor_consent == MonitorConsent::Accepted && options.monitor_share_enabled;
         let discord_rpc = DiscordRpcClient::start(
             options.discord_rpc_enabled,
+            passive_discord_identity,
             options.discord_client_id.clone(),
         );
         let discord_client_id_draft = options.discord_client_id.clone();
+        let monitor_alias_draft = options.monitor_alias.clone();
+        let monitor_relay_draft = options.monitor_relay_url.clone();
+        let live_monitor = LiveMonitorReporter::start();
 
         let mut app = Self {
             options,
@@ -773,9 +794,13 @@ impl VpkEditApp {
             pending_pack_load: None,
             pending_open_queue: std::collections::VecDeque::new(),
             discord_rpc,
-            last_discord_presence: (false, String::new(), String::new(), String::new()),
+            last_discord_presence: (false, false, String::new(), String::new(), String::new()),
             discord_config_open: false,
             discord_client_id_draft,
+            live_monitor,
+            monitor_config_open: false,
+            monitor_alias_draft,
+            monitor_relay_draft,
             updater: UpdateChecker::new(),
         };
 
@@ -1812,9 +1837,9 @@ impl eframe::App for VpkEditApp {
         // Update window title
         let title = if let Some(ref p) = self.tab().pack {
             let star = if self.tab().has_unsaved_changes() { "*" } else { "" };
-            format!("TSedit v0.5 (BETA) - {}{star}", p.truncated_filename())
+            format!("TSedit v0.6 (BETA) - {}{star}", p.truncated_filename())
         } else {
-            "TSedit v0.5 (BETA)".to_string()
+            "TSedit v0.6 (BETA)".to_string()
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
 
@@ -2062,6 +2087,18 @@ impl eframe::App for VpkEditApp {
                                 self.discord_config_open = true;
                                 ui.close_menu();
                             }
+                            let es_opt = self.options.language.resolve() == AppLanguage::Spanish;
+                            let mon_label = if es_opt {
+                                "Estado en Vivo / Privacidad..."
+                            } else {
+                                "Live Status / Privacy..."
+                            };
+                            if color_menu_btn(ui, true, mon_label, MenuColorIcon::Discord, icons).clicked() {
+                                self.monitor_alias_draft = self.options.monitor_alias.clone();
+                                self.monitor_relay_draft = self.options.monitor_relay_url.clone();
+                                self.monitor_config_open = true;
+                                ui.close_menu();
+                            }
                             color_submenu_row(ui, s.drpc_privacy, MenuColorIcon::Discord, icons, |ui| {
                                 let lang_now = self.options.language;
                                 for &pm in DiscordPrivacyMode::all() {
@@ -2127,26 +2164,60 @@ impl eframe::App for VpkEditApp {
 
                         ui.menu_button(s.menu_tools, |ui| {
                             ui.set_min_width(220.0);
+                            let es = self.options.language.resolve() == crate::options::AppLanguage::Spanish;
                             let has_pack = self.tab().pack.is_some();
+                            let is_dirty = self.tab().modified;
                             if color_menu_btn(ui, has_pack, s.menu_verify_checksums, MenuColorIcon::Verify, icons).clicked() {
                                 ui.close_menu();
                                 if let Some(ref pack) = self.tab().pack {
                                     let mut rep = String::new();
+                                    if is_dirty {
+                                        rep.push_str(if es {
+                                            "AVISO: Hay cambios sin guardar en memoria; las sumas de paquete verifican el archivo guardado en disco.\n\n"
+                                        } else {
+                                            "WARNING: Unsaved edits exist in memory; pack checksum verifies the file saved on disk.\n\n"
+                                        });
+                                    }
                                     if !pack.has_pack_checksum() {
-                                        rep.push_str("No overall file checksum present.\n\n");
+                                        rep.push_str(if es {
+                                            "No hay suma de comprobación global en el paquete.\n\n"
+                                        } else {
+                                            "No overall file checksum present.\n\n"
+                                        });
                                     } else if pack.verify_pack_checksum() {
-                                        rep.push_str("OK: Overall pack checksum matches.\n\n");
+                                        rep.push_str(if es {
+                                            "OK: La suma de comprobación global del paquete coincide.\n\n"
+                                        } else {
+                                            "OK: Overall pack checksum matches.\n\n"
+                                        });
                                     } else {
-                                        rep.push_str("FAIL: Overall pack checksum mismatch!\n\n");
+                                        rep.push_str(if es {
+                                            "ERROR: ¡La suma de comprobación global del paquete no coincide!\n\n"
+                                        } else {
+                                            "FAIL: Overall pack checksum mismatch!\n\n"
+                                        });
                                     }
                                     if !pack.has_entry_checksums() {
-                                        rep.push_str("This format does not store per-file checksums.");
+                                        rep.push_str(if es {
+                                            "Este formato no almacena sumas de comprobación individuales por archivo."
+                                        } else {
+                                            "This format does not store per-file checksums."
+                                        });
                                     } else {
                                         let bad = pack.verify_entry_checksums();
                                         if bad.is_empty() {
-                                            rep.push_str("OK: All file checksums match.");
+                                            rep.push_str(if es {
+                                                "OK: Todas las sumas de comprobación de los archivos coinciden."
+                                            } else {
+                                                "OK: All file checksums match."
+                                            });
                                         } else {
-                                            rep.push_str(&format!("FAIL: {} file(s) failed:\n{}", bad.len(), bad.join("\n")));
+                                            rep.push_str(&format!(
+                                                "{} {}:\n{}",
+                                                if es { "ERROR: Fallaron archivos:" } else { "FAIL: file(s) failed:" },
+                                                bad.len(),
+                                                bad.join("\n")
+                                            ));
                                         }
                                     }
                                     self.dialogs.checksums_report = Some(rep);
@@ -2156,25 +2227,47 @@ impl eframe::App for VpkEditApp {
                                 ui.close_menu();
                                 if let Some(ref pack) = self.tab().pack {
                                     let msg = if !pack.has_signature() {
-                                        "File does not have a signature.".into()
+                                        if es {
+                                            "El archivo no contiene una firma digital."
+                                        } else {
+                                            "File does not have a signature."
+                                        }
+                                        .into()
                                     } else if pack.verify_signature() {
-                                        "OK: File signature is valid.".into()
+                                        if es {
+                                            "OK: La firma digital del archivo es válida."
+                                        } else {
+                                            "OK: File signature is valid."
+                                        }
+                                        .into()
                                     } else {
-                                        "FAIL: File signature is invalid!".into()
+                                        if es {
+                                            "ERROR: ¡La firma digital del archivo no es válida!"
+                                        } else {
+                                            "FAIL: File signature is invalid!"
+                                        }
+                                        .into()
                                     };
                                     self.dialogs.signature_report = Some(msg);
                                 }
                             }
                             ui.separator();
-                            let is_vpk = self.tab().pack.as_ref().map(|p| p.kind() == PackFileKind::Vpk).unwrap_or(false);
-                            if color_menu_btn(ui, is_vpk, s.menu_generate_keypair, MenuColorIcon::Key, icons).clicked() {
+                            if color_menu_btn(ui, true, s.menu_generate_keypair, MenuColorIcon::Key, icons).clicked() {
                                 ui.close_menu();
-                                if let Some(base) = rfd::FileDialog::new().set_title("Keypair Base Name").save_file() {
+                                if let Some(base) = rfd::FileDialog::new()
+                                    .set_title(if es { "Nombre base del par de claves" } else { "Keypair Base Name" })
+                                    .save_file()
+                                {
                                     match generate_keypair_files(&base) {
                                         Ok((priv_p, pub_p)) => {
                                             self.dialogs.info_message = Some((
-                                                "Keypair Generated".into(),
-                                                format!("Created:\n{}\n{}", priv_p.display(), pub_p.display()),
+                                                if es { "Par de claves generado".into() } else { "Keypair Generated".into() },
+                                                format!(
+                                                    "{}\n{}\n{}",
+                                                    if es { "Archivos creados:" } else { "Created:" },
+                                                    priv_p.display(),
+                                                    pub_p.display()
+                                                ),
                                             ));
                                         }
                                         Err(e) => {
@@ -2183,23 +2276,46 @@ impl eframe::App for VpkEditApp {
                                     }
                                 }
                             }
-                            if color_menu_btn(ui, is_vpk, s.menu_sign_vpk, MenuColorIcon::Key, icons).clicked() {
+                            let can_sign_vpk = self
+                                .tab()
+                                .pack
+                                .as_ref()
+                                .map(|p| p.kind() == PackFileKind::Vpk && p.vpk_version() == Some(2))
+                                .unwrap_or(false);
+                            if color_menu_btn(ui, can_sign_vpk, s.menu_sign_vpk, MenuColorIcon::Key, icons).clicked() {
                                 ui.close_menu();
                                 if let Some(key_file) = rfd::FileDialog::new()
-                                    .add_filter("Private Key", &["vdf", "pem"])
+                                    .add_filter(if es { "Clave privada" } else { "Private Key" }, &["vdf", "pem"])
                                     .pick_file()
                                 {
-                                    if let Some(ref mut pack) = self.tab_mut().pack {
-                                        match pack.sign_with_key(&key_file) {
-                                            Ok(()) => {
-                                                self.dialogs.info_message = Some((
-                                                    s.dlg_ok.into(),
-                                                    "Signed pack file.".into(),
-                                                ));
-                                            }
-                                            Err(e) => {
-                                                self.dialogs.info_message = Some((s.dlg_error_title.into(), e.to_string()));
-                                            }
+                                    let sign_res = {
+                                        let tab = self.tab_mut();
+                                        match tab.pack {
+                                            Some(ref mut pack) => match pack.sign_with_key(&key_file) {
+                                                Ok(()) => {
+                                                    tab.modified = false;
+                                                    tab.tree.rebuild(pack);
+                                                    tab.status_text = format!("Loaded {}", pack.status_summary());
+                                                    Ok(())
+                                                }
+                                                Err(e) => Err(e.to_string()),
+                                            },
+                                            None => Ok(()),
+                                        }
+                                    };
+                                    match sign_res {
+                                        Ok(()) => {
+                                            self.dialogs.info_message = Some((
+                                                s.dlg_ok.into(),
+                                                if es {
+                                                    "Paquete VPK firmado correctamente.".into()
+                                                } else {
+                                                    "Signed pack file.".into()
+                                                },
+                                            ));
+                                        }
+                                        Err(err) => {
+                                            self.dialogs.info_message = Some((s.dlg_error_title.into(), err));
                                         }
                                     }
                                 }
@@ -3470,6 +3586,24 @@ impl eframe::App for VpkEditApp {
                         let entry_p = tab.current_entry_path.clone();
                         tab.dmx_preview.ui(ui, lang, &self.icons, &entry_p);
                     }
+                    ActivePreview::Pcf => {
+                        let entry_p = tab.current_entry_path.clone();
+                        tab.pcf_preview.ui(
+                            ui,
+                            lang,
+                            &self.icons,
+                            tab.pack.as_ref(),
+                            tab.linked_assets.as_ref(),
+                            &entry_p,
+                        );
+                        if let Some(pcf_bytes) = tab.pcf_preview.take_save() {
+                            let cur = tab.nav_history.get(tab.nav_index).cloned().unwrap_or_default();
+                            if let Some(ref pack) = tab.pack {
+                                let snap = Self::snapshot_entry(pack, &cur);
+                                pending_text_save = Some((snap, pcf_bytes));
+                            }
+                        }
+                    }
                     ActivePreview::VCrypt => {
                         let entry_p = tab.current_entry_path.clone();
                         tab.vcrypt_preview.ui(ui, lang, &self.icons, &entry_p);
@@ -3488,15 +3622,17 @@ impl eframe::App for VpkEditApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
         }
 
-        // Sync live Discord Rich Presence (privacy modes + all Discord languages, without TSedit prefix)
+        // Sync live Discord Rich Presence (privacy modes + passive Discord ID when consented for Live Status)
         {
             let d_locale = self.options.discord_locale;
             let details_base = format_discord_details(d_locale, lang).to_string();
             let idle_state = format_discord_idle_state(d_locale, lang).to_string();
             let effective_enabled = self.options.discord_rpc_enabled
                 && self.options.discord_privacy != DiscordPrivacyMode::Hidden;
+            let monitor_allowed =
+                self.options.monitor_consent == MonitorConsent::Accepted && self.options.monitor_share_enabled;
 
-            let (details_str, state_str) = if let Some(ref pack) = self.tabs[self.active_tab].pack {
+            let (active_vpk_name, active_file_name) = if let Some(ref pack) = self.tabs[self.active_tab].pack {
                 let t = &self.tabs[self.active_tab];
                 let addon_title = t.dir_preview.active_addon_title().map(|s| s.to_string());
                 let cur_entry = t.current_entry_path.trim();
@@ -3506,13 +3642,19 @@ impl eframe::App for VpkEditApp {
                 } else {
                     None
                 };
+                (Some(vpk_label), fname_opt)
+            } else {
+                (None, None)
+            };
+
+            let (details_str, state_str) = if let Some(ref vpk_label) = active_vpk_name {
                 let state = match self.options.discord_privacy {
-                    DiscordPrivacyMode::VpkAndFile => match fname_opt {
+                    DiscordPrivacyMode::VpkAndFile => match active_file_name.as_deref() {
                         Some(fname) => format!("{vpk_label} · {fname}"),
-                        None => vpk_label,
+                        None => vpk_label.clone(),
                     },
-                    DiscordPrivacyMode::FileOnly => fname_opt.unwrap_or_else(|| idle_state.clone()),
-                    DiscordPrivacyMode::VpkOnly => vpk_label,
+                    DiscordPrivacyMode::FileOnly => active_file_name.clone().unwrap_or_else(|| idle_state.clone()),
+                    DiscordPrivacyMode::VpkOnly => vpk_label.clone(),
                     DiscordPrivacyMode::Hidden => String::new(),
                 };
                 (details_base, state)
@@ -3521,13 +3663,194 @@ impl eframe::App for VpkEditApp {
             };
             let desired = (
                 effective_enabled,
+                monitor_allowed,
                 self.options.discord_client_id.clone(),
                 details_str,
                 state_str,
             );
             if desired != self.last_discord_presence {
-                self.discord_rpc.update(desired.0, &desired.1, &desired.2, &desired.3);
+                self.discord_rpc
+                    .update(desired.0, desired.1, &desired.2, &desired.3, &desired.4);
                 self.last_discord_presence = desired;
+            }
+
+            let discord_user = self.discord_rpc.connected_username();
+            let has_discord = discord_user.is_some();
+            let resolved_user = discord_user.unwrap_or_else(|| {
+                let alias = self.options.monitor_alias.trim();
+                if alias.is_empty() {
+                    "Usuario TSedit".to_string()
+                } else {
+                    alias.to_string()
+                }
+            });
+            let mon_file = active_file_name.unwrap_or_else(|| {
+                if active_vpk_name.is_some() {
+                    "Explorando paquete".to_string()
+                } else {
+                    "Menú de inicio".to_string()
+                }
+            });
+            let mon_vpk = active_vpk_name.unwrap_or_default();
+            self.live_monitor.update(
+                monitor_allowed,
+                &self.options.monitor_relay_url,
+                &resolved_user,
+                has_discord,
+                &mon_file,
+                &mon_vpk,
+            );
+        }
+
+        // First-run explicit Privacy Policy consent popup for Live Activity Status
+        if self.options.monitor_consent == MonitorConsent::NotAsked {
+            let es = lang.resolve() == AppLanguage::Spanish;
+            egui::Window::new(if es {
+                "Política de Privacidad — Estado de Actividad"
+            } else {
+                "Privacy Policy — Live Activity Status"
+            })
+            .collapsible(false)
+            .resizable(false)
+            .min_width(480.0)
+            .max_width(480.0)
+            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(if es {
+                        "TSedit solicita tu permiso antes de compartir tu actividad en línea."
+                    } else {
+                        "TSedit asks for your permission before sharing any live activity status."
+                    })
+                    .strong(),
+                );
+                ui.add_space(6.0);
+                well_frame(dark).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
+                    ui.label(if es {
+                        "• Qué se comparte si aceptas: únicamente tu nombre de usuario (Discord o alias) y el nombre del archivo / VPK que estás editando (incluso si desactivas el plugin en tu perfil de Discord).\n• Qué NUNCA se envía: NO captura pantalla, NO sube archivos ni rutas locales."
+                    } else {
+                        "• Shared only if you accept: your username (Discord or alias) and the currently open file / VPK name (works even if Discord profile Rich Presence is turned off).\n• Never collected: NO screenshots, NO file contents, NO local folder paths."
+                    });
+                });
+                ui.add_space(10.0);
+                ui.horizontal(|ui| {
+                    if ui
+                        .add(crate::theme::accent_button(if es {
+                            "Aceptar y compartir nombre + archivo"
+                        } else {
+                            "Accept and share name + file"
+                        }))
+                        .clicked()
+                    {
+                        self.options.monitor_consent = MonitorConsent::Accepted;
+                        self.options.monitor_share_enabled = true;
+                        self.options.save();
+                    }
+                    if ui
+                        .add(ruled_button(
+                            if es {
+                                "Modo Privado (Nadie ve)"
+                            } else {
+                                "Private Mode (Nobody sees)"
+                            },
+                            dark,
+                        ))
+                        .clicked()
+                    {
+                        self.options.monitor_consent = MonitorConsent::PrivateHidden;
+                        self.options.monitor_share_enabled = false;
+                        self.options.save();
+                    }
+                });
+            });
+        }
+
+        if self.monitor_config_open {
+            let es = lang.resolve() == AppLanguage::Spanish;
+            let mut open = self.monitor_config_open;
+            egui::Window::new(if es {
+                "Estado en Vivo y Política de Privacidad"
+            } else {
+                "Live Status & Privacy Policy"
+            })
+            .collapsible(false)
+            .resizable(false)
+            .min_width(460.0)
+            .max_width(460.0)
+            .open(&mut open)
+            .show(ctx, |ui| {
+                ui.label(
+                    egui::RichText::new(if es {
+                        "Solo comparte tu nombre de usuario (Discord / alias) y el nombre del archivo abierto. Nunca captura pantalla ni archivos."
+                    } else {
+                        "Shares only your username (Discord / alias) and open file name. Never captures your screen or files."
+                    })
+                    .size(11.8)
+                    .color(text_secondary(dark)),
+                );
+                ui.add_space(8.0);
+                let mut share =
+                    self.options.monitor_consent == MonitorConsent::Accepted && self.options.monitor_share_enabled;
+                if ui
+                    .radio_value(
+                        &mut share,
+                        true,
+                        if es {
+                            "Permitir mostrar mi usuario y archivo actual (incluso si desactivo Rich Presence en Discord)"
+                        } else {
+                            "Allow sharing my user & current file (even if Discord profile plugin is off)"
+                        },
+                    )
+                    .changed()
+                {
+                    self.options.monitor_consent = MonitorConsent::Accepted;
+                    self.options.monitor_share_enabled = true;
+                    self.options.save();
+                }
+                if ui
+                    .radio_value(
+                        &mut share,
+                        false,
+                        if es {
+                            "Modo Privado (Nadie me ve — no enviar nada)"
+                        } else {
+                            "Private Mode (Nobody sees — send nothing)"
+                        },
+                    )
+                    .changed()
+                {
+                    self.options.monitor_consent = MonitorConsent::PrivateHidden;
+                    self.options.monitor_share_enabled = false;
+                    self.options.save();
+                }
+
+                ui.add_space(8.0);
+                ui.label(if es {
+                    "Alias (si Discord no está abierto):"
+                } else {
+                    "Alias (if Discord isn't open):"
+                });
+                ui.add(egui::TextEdit::singleline(&mut self.monitor_alias_draft).desired_width(420.0));
+                ui.add_space(6.0);
+                ui.label(if es {
+                    "URL de Servidor Relay en línea (opcional, ej. http://IP:47821 o Cloudflare Worker):"
+                } else {
+                    "Online Relay Server URL (optional, e.g. http://IP:47821 or Cloudflare Worker):"
+                });
+                ui.add(egui::TextEdit::singleline(&mut self.monitor_relay_draft).desired_width(420.0));
+                ui.add_space(8.0);
+                if ui
+                    .add(crate::theme::accent_button(if es { "Guardar configuración" } else { "Save settings" }))
+                    .clicked()
+                {
+                    self.options.monitor_alias = self.monitor_alias_draft.trim().to_string();
+                    self.options.monitor_relay_url = self.monitor_relay_draft.trim().to_string();
+                    self.options.save();
+                    self.monitor_config_open = false;
+                }
+            });
+            if !open {
+                self.monitor_config_open = false;
             }
         }
 
@@ -3588,9 +3911,11 @@ impl eframe::App for VpkEditApp {
                                 self.options.save();
                                 self.discord_rpc.update(
                                     self.options.discord_rpc_enabled,
+                                    self.options.monitor_consent == MonitorConsent::Accepted
+                                        && self.options.monitor_share_enabled,
                                     &self.options.discord_client_id,
-                                    &self.last_discord_presence.2,
                                     &self.last_discord_presence.3,
+                                    &self.last_discord_presence.4,
                                 );
                             }
                             self.discord_config_open = false;

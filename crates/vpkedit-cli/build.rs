@@ -23,6 +23,22 @@ fn main() {
                     println!("cargo:rustc-link-arg-bins={}", obj_path.display());
                 }
             }
+            let win7_asm = workspace_root.join("assets").join("win7_compat_x86.asm");
+            println!("cargo:rerun-if-changed={}", win7_asm.display());
+            if std::env::var("CARGO_CFG_TARGET_ARCH").as_deref() == Ok("x86") && win7_asm.exists() {
+                let x86_obj = Path::new(&out_dir).join("win7_compat_x86.obj");
+                let ml_exe = build.get_compiler().path().with_file_name("ml.exe");
+                if let Ok(st) = std::process::Command::new(ml_exe)
+                    .args(["/nologo", "/c", "/coff", "/safeseh"])
+                    .arg(format!("/Fo{}", x86_obj.display()))
+                    .arg(&win7_asm)
+                    .status()
+                {
+                    if st.success() && x86_obj.exists() {
+                        println!("cargo:rustc-link-arg-bins={}", x86_obj.display());
+                    }
+                }
+            }
         }
     }
 }

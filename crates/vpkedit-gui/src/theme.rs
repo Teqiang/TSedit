@@ -37,33 +37,41 @@ pub fn install_program_fonts(ctx: &egui::Context) {
         prop.push("noto_mono_var".to_owned());
     }
 
-    // Load OS system fallback fonts so CJK, Indic, Arabic, Korean, and Vietnamese scripts render crisply.
+    // Load OS system fonts: prioritize native proportional UI fonts first so accented Latin/UTF-8 text
+    // never drops into fixed-width monospace metrics, and append CJK/Indic scripts cleanly as fallbacks.
     #[cfg(windows)]
-    let sys_fonts: &[(&str, &str)] = &[
-        ("win_segoe", r"C:\Windows\Fonts\segoeui.ttf"),
-        ("win_nirmala", r"C:\Windows\Fonts\Nirmala.ttc"),
-        ("win_msyh", r"C:\Windows\Fonts\msyh.ttc"),
-        ("win_meiryo", r"C:\Windows\Fonts\meiryo.ttc"),
-        ("win_malgun", r"C:\Windows\Fonts\malgun.ttf"),
-        ("win_tahoma", r"C:\Windows\Fonts\tahoma.ttf"),
+    let sys_fonts: &[(&str, &str, bool)] = &[
+        ("win_segoe", r"C:\Windows\Fonts\segoeui.ttf", true),
+        ("win_arial", r"C:\Windows\Fonts\arial.ttf", true),
+        ("win_tahoma", r"C:\Windows\Fonts\tahoma.ttf", false),
+        ("win_nirmala", r"C:\Windows\Fonts\Nirmala.ttc", false),
+        ("win_msyh", r"C:\Windows\Fonts\msyh.ttc", false),
+        ("win_meiryo", r"C:\Windows\Fonts\meiryo.ttc", false),
+        ("win_malgun", r"C:\Windows\Fonts\malgun.ttf", false),
     ];
     #[cfg(target_os = "linux")]
-    let sys_fonts: &[(&str, &str)] = &[
-        ("lnx_noto", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf"),
-        ("lnx_noto_cjk", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc"),
-        ("lnx_noto_cjk2", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc"),
-        ("lnx_dejavu", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf"),
-        ("lnx_dejavu2", "/usr/share/fonts/TTF/DejaVuSans.ttf"),
-        ("lnx_liberation", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"),
+    let sys_fonts: &[(&str, &str, bool)] = &[
+        ("lnx_noto", "/usr/share/fonts/truetype/noto/NotoSans-Regular.ttf", true),
+        ("lnx_dejavu", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf", true),
+        ("lnx_dejavu2", "/usr/share/fonts/TTF/DejaVuSans.ttf", true),
+        ("lnx_liberation", "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf", true),
+        ("lnx_noto_cjk", "/usr/share/fonts/opentype/noto/NotoSansCJK-Regular.ttc", false),
+        ("lnx_noto_cjk2", "/usr/share/fonts/noto-cjk/NotoSansCJK-Regular.ttc", false),
     ];
     #[cfg(not(any(windows, target_os = "linux")))]
-    let sys_fonts: &[(&str, &str)] = &[];
+    let sys_fonts: &[(&str, &str, bool)] = &[];
 
-    for &(id, path) in sys_fonts {
+    let mut primary_inserts = 0usize;
+    for &(id, path, primary_ui) in sys_fonts {
         if let Ok(bytes) = std::fs::read(path) {
             fonts.font_data.insert(id.to_owned(), egui::FontData::from_owned(bytes).into());
             if let Some(prop) = fonts.families.get_mut(&egui::FontFamily::Proportional) {
-                prop.push(id.to_owned());
+                if primary_ui {
+                    prop.insert(primary_inserts.min(prop.len()), id.to_owned());
+                    primary_inserts += 1;
+                } else {
+                    prop.push(id.to_owned());
+                }
             }
             if let Some(mono) = fonts.families.get_mut(&egui::FontFamily::Monospace) {
                 mono.push(id.to_owned());
@@ -73,38 +81,38 @@ pub fn install_program_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
-// Minimalist OpenUI / Modern Android Dark tokens (elevated tonal surfaces, soft pills, zero harsh wireframes)
-pub const HL_PAPER: Color32 = Color32::from_rgb(18, 20, 24);         // #121418 base canvas
-pub const HL_PANEL: Color32 = Color32::from_rgb(27, 30, 37);         // #1B1E25 elevated card surface
-pub const HL_WELL: Color32 = Color32::from_rgb(22, 24, 30);          // #16181E tonal well
-pub const HL_HOVER: Color32 = Color32::from_rgb(38, 43, 53);         // #262B35 hover pill surface
-pub const HL_RULE: Color32 = Color32::from_rgb(43, 48, 59);          // #2B303B soft structural hairline
-pub const HL_RULE_STRONG: Color32 = Color32::from_rgb(62, 70, 86);   // #3E4656 active/selected rule
-pub const HL_INK: Color32 = Color32::from_rgb(241, 243, 248);        // #F1F3F8 primary text
-pub const HL_INK_2: Color32 = Color32::from_rgb(194, 201, 214);      // #C2C9D6 secondary text
-pub const HL_MUTED: Color32 = Color32::from_rgb(138, 147, 162);      // #8A93A2 muted labels
-pub const HL_ACCENT: Color32 = Color32::from_rgb(235, 160, 62);      // #EBA03E modern amber CTA
-pub const HL_ACCENT_SOFT: Color32 = Color32::from_rgb(54, 42, 26);   // #362A1A tonal amber container
-pub const HL_ACCENT_INK: Color32 = Color32::from_rgb(22, 17, 10);    // #16110A dark ink on amber
+// Source Particle Editor / Studio Flat Dark tokens (--back #1d1f21, --panel #26292c, --field #181a1c, --line #3a3e42, --accent #e0853a)
+pub const HL_PAPER: Color32 = Color32::from_rgb(29, 31, 33);         // #1D1F21 base canvas
+pub const HL_PANEL: Color32 = Color32::from_rgb(38, 41, 44);         // #26292C panel surface
+pub const HL_WELL: Color32 = Color32::from_rgb(24, 26, 28);          // #181A1C input/button field
+pub const HL_HOVER: Color32 = Color32::from_rgb(47, 51, 56);         // #2F3338 hover state
+pub const HL_RULE: Color32 = Color32::from_rgb(58, 62, 66);          // #3A3E42 crisp 1px rule
+pub const HL_RULE_STRONG: Color32 = Color32::from_rgb(88, 94, 100);   // #585E64 hover/strong rule
+pub const HL_INK: Color32 = Color32::from_rgb(217, 220, 222);        // #D9DCDE primary text
+pub const HL_INK_2: Color32 = Color32::from_rgb(184, 190, 196);      // #B8BEC4 secondary text
+pub const HL_MUTED: Color32 = Color32::from_rgb(151, 157, 163);      // #979DA3 quiet labels
+pub const HL_ACCENT: Color32 = Color32::from_rgb(224, 133, 58);      // #E0853A studio orange accent
+pub const HL_ACCENT_SOFT: Color32 = Color32::from_rgb(66, 46, 30);   // #422E1E subtle accent tint on field
+pub const HL_ACCENT_INK: Color32 = Color32::from_rgb(20, 16, 12);    // #14100C dark ink on amber
 pub const HL_COOL: Color32 = Color32::from_rgb(112, 184, 242);       // #70B8F2 sky accent
 pub const HL_OK: Color32 = Color32::from_rgb(76, 198, 142);          // #4CC68E verification pass
 pub const HL_BAD: Color32 = Color32::from_rgb(232, 104, 88);         // #E86858 error / fail
 pub const HL_DISCORD: Color32 = Color32::from_rgb(88, 101, 242);     // #5865F2 Discord action
 
-// Modern Android Light tokens
-pub const LT_PAPER: Color32 = Color32::from_rgb(247, 248, 250);      // #F7F8FA clean light surface
-pub const LT_PANEL: Color32 = Color32::from_rgb(239, 242, 246);      // #EFF2F6 elevated light card
-pub const LT_WELL: Color32 = Color32::from_rgb(230, 234, 240);       // #E6EAF0 tonal well
-pub const LT_HOVER: Color32 = Color32::from_rgb(221, 226, 235);
-pub const LT_RULE: Color32 = Color32::from_rgb(209, 215, 226);       // #D1D7E2
-pub const LT_RULE_STRONG: Color32 = Color32::from_rgb(154, 165, 182);
-pub const LT_INK: Color32 = Color32::from_rgb(24, 30, 42);           // #181E2A clean dark ink
-pub const LT_INK_2: Color32 = Color32::from_rgb(64, 74, 92);
-pub const LT_MUTED: Color32 = Color32::from_rgb(104, 116, 136);
-pub const LT_ACCENT: Color32 = Color32::from_rgb(214, 114, 22);
+// Studio Light tokens (matching crisp 4px Studio geometry)
+pub const LT_PAPER: Color32 = Color32::from_rgb(244, 246, 249);      // #F4F6F9 clean light surface
+pub const LT_PANEL: Color32 = Color32::from_rgb(234, 237, 242);      // #EAEDF2 elevated panel
+pub const LT_WELL: Color32 = Color32::from_rgb(252, 253, 255);       // #FCFDFF input/button field
+pub const LT_HOVER: Color32 = Color32::from_rgb(222, 227, 235);
+pub const LT_RULE: Color32 = Color32::from_rgb(198, 205, 216);       // #C6CDD8
+pub const LT_RULE_STRONG: Color32 = Color32::from_rgb(144, 154, 170);
+pub const LT_INK: Color32 = Color32::from_rgb(26, 31, 40);           // #1A1F28 clean dark ink
+pub const LT_INK_2: Color32 = Color32::from_rgb(66, 76, 92);
+pub const LT_MUTED: Color32 = Color32::from_rgb(106, 118, 136);
+pub const LT_ACCENT: Color32 = Color32::from_rgb(212, 110, 26);
 pub const LT_COOL: Color32 = Color32::from_rgb(37, 99, 235);
-/// Neutral gray canvas background used in ALL visualizers regardless of Dark/Light theme.
-pub const STUDIO_GRAY_BG: Color32 = Color32::from_rgb(72, 76, 84);
+/// Neutral gray canvas background used in visualizers regardless of Dark/Light theme.
+pub const STUDIO_GRAY_BG: Color32 = Color32::from_rgb(38, 41, 44);
 
 pub fn is_dark_theme(_ctx: &egui::Context, options: &AppOptions) -> bool {
     matches!(options.theme, AppTheme::ConsoleDark)
@@ -145,8 +153,8 @@ fn palette_for(_ctx: &egui::Context, options: &AppOptions) -> ThemePalette {
             accent_soft: HL_ACCENT_SOFT,
             accent_ink: HL_ACCENT_INK,
             cool: HL_COOL,
-            radius_widget: 8,
-            radius_window: 10,
+            radius_widget: 4,
+            radius_window: 6,
         },
         AppTheme::StudioLight => ThemePalette {
             dark: false,
@@ -159,11 +167,11 @@ fn palette_for(_ctx: &egui::Context, options: &AppOptions) -> ThemePalette {
             ink: LT_INK,
             ink_2: LT_INK_2,
             accent: LT_ACCENT,
-            accent_soft: Color32::from_rgba_unmultiplied(214, 114, 22, 36),
+            accent_soft: Color32::from_rgba_unmultiplied(212, 110, 26, 36),
             accent_ink: Color32::WHITE,
             cool: LT_COOL,
-            radius_widget: 8,
-            radius_window: 10,
+            radius_widget: 4,
+            radius_window: 6,
         },
     }
 }
@@ -194,9 +202,9 @@ pub fn cool_color(dark: bool) -> Color32 {
 
 pub fn apply_theme(ctx: &egui::Context, options: &AppOptions) {
     let mut style = Style::default();
-    style.spacing.item_spacing = egui::vec2(7.0, 6.0);
-    style.spacing.button_padding = egui::vec2(11.0, 6.0);
-    style.spacing.interact_size = egui::vec2(28.0, 28.0);
+    style.spacing.item_spacing = egui::vec2(6.0, 5.0);
+    style.spacing.button_padding = egui::vec2(10.0, 5.0);
+    style.spacing.interact_size = egui::vec2(26.0, 26.0);
     style.spacing.indent = 16.0;
     style.spacing.scroll.bar_width = 7.0;
     style.spacing.scroll.bar_inner_margin = 2.0;
@@ -268,8 +276,8 @@ pub fn sidebar_frame(ctx: &egui::Context, options: &AppOptions) -> egui::Frame {
 pub fn well_frame(dark: bool) -> egui::Frame {
     egui::Frame::NONE
         .fill(if dark { HL_WELL } else { LT_WELL })
-        .corner_radius(CornerRadius::same(10))
-        .inner_margin(Margin::same(12))
+        .corner_radius(CornerRadius::same(4))
+        .inner_margin(Margin::same(10))
         .stroke(Stroke::new(1.0_f32, border_color(dark)))
 }
 
@@ -277,7 +285,7 @@ pub fn topbar_frame(ctx: &egui::Context, options: &AppOptions) -> egui::Frame {
     let p = palette_for(ctx, options);
     egui::Frame::NONE
         .fill(p.panel)
-        .inner_margin(Margin::symmetric(14, 8))
+        .inner_margin(Margin::symmetric(12, 6))
         .stroke(Stroke::new(1.0_f32, p.rule))
 }
 
@@ -285,26 +293,26 @@ pub fn bottombar_frame(ctx: &egui::Context, options: &AppOptions) -> egui::Frame
     let p = palette_for(ctx, options);
     egui::Frame::NONE
         .fill(p.well)
-        .inner_margin(Margin::symmetric(14, 6))
+        .inner_margin(Margin::symmetric(12, 5))
         .stroke(Stroke::new(1.0_f32, p.rule))
 }
 
 pub fn accent_button(text: &str) -> egui::Button<'_> {
     egui::Button::new(
         egui::RichText::new(text)
-            .color(HL_ACCENT_INK)
+            .color(HL_ACCENT)
             .strong(),
     )
-    .fill(HL_ACCENT)
-    .stroke(Stroke::new(1.0_f32, HL_ACCENT))
-    .corner_radius(CornerRadius::same(8))
+    .fill(HL_ACCENT_SOFT)
+    .stroke(Stroke::new(1.1_f32, HL_ACCENT))
+    .corner_radius(CornerRadius::same(4))
 }
 
 pub fn ruled_button(text: &str, dark: bool) -> egui::Button<'_> {
     egui::Button::new(egui::RichText::new(text).color(text_primary(dark)))
-        .fill(if dark { HL_PANEL } else { LT_PAPER })
+        .fill(if dark { HL_WELL } else { LT_WELL })
         .stroke(Stroke::new(1.0_f32, if dark { HL_RULE } else { LT_RULE }))
-        .corner_radius(CornerRadius::same(8))
+        .corner_radius(CornerRadius::same(4))
 }
 
 pub fn discord_button(text: &str) -> egui::Button<'_> {
@@ -315,40 +323,26 @@ pub fn discord_button(text: &str) -> egui::Button<'_> {
     )
     .fill(HL_DISCORD)
     .stroke(Stroke::new(1.0_f32, Color32::from_rgb(114, 125, 248)))
-    .corner_radius(CornerRadius::same(8))
+    .corner_radius(CornerRadius::same(4))
 }
 
 pub fn segment_button(text: &str, active: bool, dark: bool) -> egui::Button<'_> {
-    let in_slite = IN_SLITE_BAR.with(|c| c.get());
-    let (fill, fg, stroke) = if in_slite {
-        if active {
-            (
-                Color32::from_rgb(255, 246, 232),
-                Color32::BLACK,
-                Stroke::new(1.5_f32, Color32::WHITE),
-            )
-        } else {
-            (
-                Color32::from_rgba_unmultiplied(24, 15, 8, 130),
-                Color32::from_rgb(255, 249, 240),
-                Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 224, 178, 120)),
-            )
-        }
-    } else if active {
+    let _in_slite = IN_SLITE_BAR.with(|c| c.get());
+    let (fill, fg, stroke) = if active {
         if dark {
-            (HL_ACCENT_SOFT, HL_ACCENT, Stroke::new(1.0_f32, HL_ACCENT))
+            (HL_WELL, HL_ACCENT, Stroke::new(1.2_f32, HL_ACCENT))
         } else {
-            (Color32::from_rgb(252, 237, 220), LT_ACCENT, Stroke::new(1.0_f32, LT_ACCENT))
+            (Color32::from_rgb(255, 246, 236), LT_ACCENT, Stroke::new(1.2_f32, LT_ACCENT))
         }
     } else if dark {
-        (HL_WELL, HL_INK_2, Stroke::new(1.0_f32, HL_RULE))
+        (HL_WELL, HL_INK, Stroke::new(1.0_f32, HL_RULE))
     } else {
-        (LT_PAPER, LT_INK_2, Stroke::new(1.0_f32, LT_RULE))
+        (LT_WELL, LT_INK_2, Stroke::new(1.0_f32, LT_RULE))
     };
     egui::Button::new(egui::RichText::new(text).size(12.0).color(fg))
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(CornerRadius::same(12))
+        .corner_radius(CornerRadius::same(4))
 }
 
 pub fn nav_tool_button(
@@ -430,6 +424,7 @@ pub enum BackdropColor {
     #[default]
     Theme,
     Studio,
+    DarkRoom,
     Dark,
     Green,
     Purple,
@@ -442,6 +437,7 @@ impl BackdropColor {
         &[
             BackdropColor::Theme,
             BackdropColor::Studio,
+            BackdropColor::DarkRoom,
             BackdropColor::Dark,
             BackdropColor::Green,
             BackdropColor::Purple,
@@ -456,6 +452,8 @@ impl BackdropColor {
             (BackdropColor::Theme, false) => "Bg: Default",
             (BackdropColor::Studio, true) => "Estudio",
             (BackdropColor::Studio, false) => "Studio",
+            (BackdropColor::DarkRoom, true) => "Cuarto Oscuro",
+            (BackdropColor::DarkRoom, false) => "Dark Room",
             (BackdropColor::Dark, true) => "Negro",
             (BackdropColor::Dark, false) => "Black",
             (BackdropColor::Green, true) => "Verde",
@@ -472,7 +470,7 @@ impl BackdropColor {
     pub fn pure_color(self) -> Option<Color32> {
         match self {
             BackdropColor::Theme | BackdropColor::Studio => None,
-            BackdropColor::Dark => Some(Color32::BLACK),
+            BackdropColor::DarkRoom | BackdropColor::Dark => Some(Color32::BLACK),
             BackdropColor::Green => Some(Color32::from_rgb(0, 255, 0)),
             BackdropColor::Purple => Some(Color32::from_rgb(128, 0, 255)),
             BackdropColor::Blue => Some(Color32::from_rgb(0, 0, 255)),
@@ -484,7 +482,7 @@ impl BackdropColor {
 pub fn backdrop_selector(ui: &mut egui::Ui, current: &mut BackdropColor, id_salt: &str, es: bool) {
     egui::ComboBox::from_id_salt(id_salt)
         .selected_text(current.label(es))
-        .width(120.0)
+        .width(126.0)
         .show_ui(ui, |ui| {
             for &opt in BackdropColor::all() {
                 ui.selectable_value(current, opt, opt.label(es));
@@ -492,8 +490,8 @@ pub fn backdrop_selector(ui: &mut egui::Ui, current: &mut BackdropColor, id_salt
         });
 }
 
-/// Renders the unified single-row horizontal toolbar across all viewers with an
-/// orange background bar, outer horizontal scrollbar below the box, and white-outline/black-text active pills.
+/// Renders the unified single-row horizontal toolbar across all viewers in crisp Studio Charcoal style
+/// (--panel #26292C, 1px #3A3E42 border, #181A1C controls, #E0853A active outline) with outer scrollbar.
 pub fn slite_bar<R>(
     ui: &mut egui::Ui,
     id_salt: &str,
@@ -502,12 +500,8 @@ pub fn slite_bar<R>(
     add_contents: impl FnOnce(&mut egui::Ui) -> R,
 ) -> R {
     let mut out = None;
-    let orange_fill = if dark {
-        Color32::from_rgb(196, 94, 16)
-    } else {
-        Color32::from_rgb(236, 132, 32)
-    };
-    let orange_border = Color32::from_rgb(248, 174, 88);
+    let bar_fill = if dark { HL_PANEL } else { LT_PANEL };
+    let bar_border = if dark { HL_RULE } else { LT_RULE };
 
     egui::ScrollArea::horizontal()
         .id_salt(("slite_outer_scroll", id_salt))
@@ -520,22 +514,24 @@ pub fn slite_bar<R>(
                 old
             });
             egui::Frame::new()
-                .fill(orange_fill)
-                .stroke(Stroke::new(1.2_f32, orange_border))
-                .corner_radius(CornerRadius::same(8))
+                .fill(bar_fill)
+                .stroke(Stroke::new(1.0_f32, bar_border))
+                .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::symmetric(8, 5))
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
                     let prev_vis = ui.visuals().clone();
                     {
                         let v = ui.visuals_mut();
-                        v.override_text_color = Some(Color32::from_rgb(255, 251, 245));
-                        v.widgets.inactive.bg_fill = Color32::from_rgba_unmultiplied(24, 16, 10, 125);
-                        v.widgets.inactive.weak_bg_fill = Color32::from_rgba_unmultiplied(24, 16, 10, 100);
-                        v.widgets.hovered.bg_fill = Color32::from_rgba_unmultiplied(24, 16, 10, 175);
-                        v.widgets.active.bg_fill = Color32::from_rgb(255, 246, 232);
-                        v.widgets.active.bg_stroke = Stroke::new(1.5_f32, Color32::WHITE);
-                        v.widgets.active.fg_stroke = Stroke::new(1.5_f32, Color32::BLACK);
+                        v.override_text_color = Some(text_primary(dark));
+                        v.widgets.inactive.bg_fill = if dark { HL_WELL } else { LT_WELL };
+                        v.widgets.inactive.weak_bg_fill = if dark { HL_WELL } else { LT_WELL };
+                        v.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, bar_border);
+                        v.widgets.hovered.bg_fill = if dark { HL_HOVER } else { LT_HOVER };
+                        v.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, if dark { HL_RULE_STRONG } else { LT_RULE_STRONG });
+                        v.widgets.active.bg_fill = if dark { HL_WELL } else { LT_WELL };
+                        v.widgets.active.bg_stroke = Stroke::new(1.2_f32, accent_color(dark));
+                        v.widgets.active.fg_stroke = Stroke::new(1.2_f32, accent_color(dark));
                     }
                     ui.horizontal(|ui| {
                         out = Some(add_contents(ui));

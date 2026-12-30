@@ -4304,6 +4304,7 @@ dependencies = [
  "flate2",
  "image",
  "rfd",
+ "serde_json",
  "winresource",
 ]
 

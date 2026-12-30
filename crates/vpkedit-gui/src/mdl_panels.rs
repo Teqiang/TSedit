@@ -15,7 +15,7 @@ pub(crate) enum MdlInfoTab {
     Sequences,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Clone, Default)]
 pub(crate) struct MdlInspectorUiState {
     pub info_tab: MdlInfoTab,
     pub mat_filter: String,
@@ -23,6 +23,7 @@ pub(crate) struct MdlInspectorUiState {
     pub seq_filter: String,
     pub qc_copied_at: Option<f64>,
     pub info_copied_at: Option<f64>,
+    pub mat_thumbs: Vec<Option<egui::TextureHandle>>,
 }
 
 pub(crate) struct MdlPropertiesContext<'a> {
@@ -63,6 +64,7 @@ pub(crate) struct MdlMaterialsContext<'a> {
     pub jump_to_entry: &'a mut Option<String>,
     pub play_embedded_seq: &'a mut Option<usize>,
     pub ui_state: &'a mut MdlInspectorUiState,
+    pub icons: &'a crate::icons::IconAtlas,
     pub es: bool,
     pub dark: bool,
 }
@@ -592,23 +594,28 @@ pub(crate) fn show_properties_panel(ui: &mut egui::Ui, ctx: MdlPropertiesContext
         });
 }
 
-/// Renders the bottom "Materiales & QC Studio" inspector drawer cleanly with tabs for
-/// Material slots + shader capabilities, generated `.QC` with copy/export, Bones/Hitboxes, and Sequences.
+/// Renders the right-side "Materiales & QC Studio" inspector panel cleanly with
+/// VTF texture thumbnails (`?` icon fallback when missing), generated `.QC`, Bones, and Sequences.
 pub(crate) fn show_materials_panel(ui: &mut egui::Ui, ctx: MdlMaterialsContext<'_>) {
     let dark = ctx.dark;
     let es = ctx.es;
     let accent = accent_color(dark);
 
-    egui::TopBottomPanel::bottom("mdl_info_panel")
+    if ctx.ui_state.mat_thumbs.len() != ctx.resolved_textures.len() {
+        ctx.ui_state.mat_thumbs = build_material_thumbnails(ui.ctx(), ctx.resolved_textures);
+    }
+
+    egui::SidePanel::right("mdl_info_panel")
         .resizable(true)
-        .default_height(215.0)
-        .min_height(140.0)
+        .default_width(360.0)
+        .min_width(285.0)
+        .max_width(safe_side_panel_max_width(ui.ctx(), 285.0, 0.45, 540.0))
         .frame(
             egui::Frame::NONE
                 .fill(if dark { HL_PANEL } else { LT_PANEL })
-                .inner_margin(Margin::symmetric(10, 8))
+                .inner_margin(Margin::same(10))
                 .stroke(Stroke::new(1.0_f32, border_color(dark)))
-                .corner_radius(CornerRadius::same(8)),
+                .corner_radius(CornerRadius::same(4)),
         )
         .show_inside(ui, |ui| {
             let model = ctx.model;
@@ -723,51 +730,86 @@ pub(crate) fn show_materials_panel(ui: &mut egui::Ui, ctx: MdlMaterialsContext<'
                                     continue;
                                 }
                                 let is_eye = ctx.eye_mat_mask.get(mi).copied().unwrap_or(false);
+                                let thumb_opt = ctx.ui_state.mat_thumbs.get(mi).and_then(|o| o.as_ref());
                                 section_frame(dark).show(ui, |ui| {
                                     ui.set_max_width(card_w);
-                                    ui.horizontal_wrapped(|ui| {
-                                        ui.spacing_mut().item_spacing = Vec2::new(6.0, 3.0);
-                                        ui.label(egui::RichText::new(format!("#{mi}")).monospace().strong().size(11.0).color(accent));
-                                        ui.label(egui::RichText::new(mat_name).strong().size(12.0).color(text_primary(dark)));
-
-                                        match tex {
-                                            Some(t) if t.no_draw => {
-                                                pill_badge(ui, "$no_draw", if dark { Color32::from_rgb(44, 48, 56) } else { Color32::from_rgb(214, 218, 226) }, text_muted(dark));
-                                            }
-                                            Some(t) => {
-                                                pill_badge(ui, "OK", Color32::from_rgba_unmultiplied(76, 198, 142, 38), HL_OK);
-                                                let frames_txt = if t.extra_frames.is_empty() {
-                                                    format!("{}×{}", t.width, t.height)
-                                                } else {
-                                                    format!("{}×{} ({}f)", t.width, t.height, 1 + t.extra_frames.len())
-                                                };
-                                                ui.label(egui::RichText::new(frames_txt).monospace().size(10.5).color(text_secondary(dark)));
-                                            }
-                                            None => {
-                                                pill_badge(ui, if es { "Falta VMT" } else { "Missing VMT" }, Color32::from_rgba_unmultiplied(232, 104, 88, 40), HL_BAD);
-                                            }
+                                    ui.horizontal(|ui| {
+                                        ui.spacing_mut().item_spacing.x = 9.0;
+                                        let thumb_sz = 46.0;
+                                        let (t_rect, _) = ui.allocate_exact_size(Vec2::splat(thumb_sz), Sense::hover());
+                                        let t_bg = if dark { Color32::from_rgb(20, 22, 24) } else { Color32::from_rgb(248, 250, 252) };
+                                        ui.painter().rect_filled(t_rect, CornerRadius::same(4), t_bg);
+                                        ui.painter().rect_stroke(
+                                            t_rect,
+                                            CornerRadius::same(4),
+                                            Stroke::new(1.0_f32, border_color(dark)),
+                                            egui::StrokeKind::Inside,
+                                        );
+                                        if let Some(thumb) = thumb_opt {
+                                            ui.painter().image(
+                                                thumb.id(),
+                                                t_rect.shrink(2.0),
+                                                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+                                                Color32::WHITE,
+                                            );
+                                        } else if let Some(qtex) = ctx.icons.ui_icon("missing_question") {
+                                            ui.painter().image(
+                                                qtex.id(),
+                                                t_rect.shrink(8.0),
+                                                egui::Rect::from_min_max(egui::Pos2::ZERO, egui::Pos2::new(1.0, 1.0)),
+                                                if dark { Color32::from_rgb(212, 216, 222) } else { Color32::from_rgb(24, 28, 34) },
+                                            );
                                         }
 
-                                        if let Some(t) = tex {
-                                            if !t.vmt_path.starts_with("embedded:") && ui.link(&t.vmt_path).clicked() {
-                                                *ctx.jump_to_entry = Some(t.vmt_path.clone());
-                                            }
-                                            if ui.small_button(if es { "Copiar" } else { "Copy" }).clicked() {
-                                                ui.ctx().copy_text(t.vmt_path.clone());
-                                            }
-                                        }
-                                    });
+                                        ui.vertical(|ui| {
+                                            ui.horizontal_wrapped(|ui| {
+                                                ui.spacing_mut().item_spacing = Vec2::new(6.0, 3.0);
+                                                ui.label(egui::RichText::new(format!("#{mi}")).monospace().strong().size(11.0).color(accent));
+                                                ui.label(egui::RichText::new(mat_name).strong().size(12.0).color(text_primary(dark)));
 
-                                    let badges = collect_shader_badges(tex, is_eye, es, dark);
-                                    if !badges.is_empty() {
-                                        ui.add_space(3.0);
-                                        ui.horizontal_wrapped(|ui| {
-                                            ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
-                                            for (lbl, bg, fg) in badges {
-                                                pill_badge(ui, &lbl, bg, fg);
+                                                match tex {
+                                                    Some(t) if t.no_draw => {
+                                                        pill_badge(ui, "$no_draw", if dark { Color32::from_rgb(44, 48, 56) } else { Color32::from_rgb(214, 218, 226) }, text_muted(dark));
+                                                    }
+                                                    Some(t) => {
+                                                        pill_badge(ui, "OK", Color32::from_rgba_unmultiplied(76, 198, 142, 38), HL_OK);
+                                                        let frames_txt = if t.extra_frames.is_empty() {
+                                                            format!("{}×{}", t.width, t.height)
+                                                        } else {
+                                                            format!("{}×{} ({}f)", t.width, t.height, 1 + t.extra_frames.len())
+                                                        };
+                                                        ui.label(egui::RichText::new(frames_txt).monospace().size(10.5).color(text_secondary(dark)));
+                                                    }
+                                                    None => {
+                                                        pill_badge(ui, if es { "Falta VMT" } else { "Missing VMT" }, Color32::from_rgba_unmultiplied(232, 104, 88, 40), HL_BAD);
+                                                    }
+                                                }
+                                            });
+
+                                            if let Some(t) = tex {
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing = Vec2::new(5.0, 2.0);
+                                                    if !t.vmt_path.starts_with("embedded:") && ui.link(&t.vmt_path).clicked() {
+                                                        *ctx.jump_to_entry = Some(t.vmt_path.clone());
+                                                    }
+                                                    if ui.small_button(if es { "Copiar" } else { "Copy" }).clicked() {
+                                                        ui.ctx().copy_text(t.vmt_path.clone());
+                                                    }
+                                                });
+                                            }
+
+                                            let badges = collect_shader_badges(tex, is_eye, es, dark);
+                                            if !badges.is_empty() {
+                                                ui.add_space(2.0);
+                                                ui.horizontal_wrapped(|ui| {
+                                                    ui.spacing_mut().item_spacing = Vec2::new(4.0, 3.0);
+                                                    for (lbl, bg, fg) in badges {
+                                                        pill_badge(ui, &lbl, bg, fg);
+                                                    }
+                                                });
                                             }
                                         });
-                                    }
+                                    });
                                 });
                             }
                         });
@@ -935,4 +977,46 @@ pub(crate) fn show_materials_panel(ui: &mut egui::Ui, ctx: MdlMaterialsContext<'
                 }
             }
         });
+}
+
+fn build_material_thumbnails(
+    ctx: &egui::Context,
+    resolved: &[Option<ResolvedTexture>],
+) -> Vec<Option<egui::TextureHandle>> {
+    resolved
+        .iter()
+        .enumerate()
+        .map(|(mi, opt)| {
+            let t = opt.as_ref()?;
+            if t.no_draw || t.width == 0 || t.height == 0 || t.rgba.len() < (t.width * t.height * 4) as usize {
+                return None;
+            }
+            let max_dim = 64usize;
+            let sw = t.width as usize;
+            let sh = t.height as usize;
+            let (dw, dh) = if sw <= max_dim && sh <= max_dim {
+                (sw, sh)
+            } else if sw >= sh {
+                (max_dim, (sh * max_dim / sw).max(1))
+            } else {
+                ((sw * max_dim / sh).max(1), max_dim)
+            };
+            let mut dst = vec![0u8; dw * dh * 4];
+            for y in 0..dh {
+                let sy = (y * sh / dh).min(sh - 1);
+                for x in 0..dw {
+                    let sx = (x * sw / dw).min(sw - 1);
+                    let si = (sy * sw + sx) * 4;
+                    let di = (y * dw + x) * 4;
+                    dst[di..di + 4].copy_from_slice(&t.rgba[si..si + 4]);
+                }
+            }
+            let ci = egui::ColorImage::from_rgba_unmultiplied([dw, dh], &dst);
+            Some(ctx.load_texture(
+                format!("mdl_mat_thumb_{mi}_{}_{}", t.width, t.height),
+                ci,
+                egui::TextureOptions::LINEAR,
+            ))
+        })
+        .collect()
 }

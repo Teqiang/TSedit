@@ -644,9 +644,14 @@ pub fn generate_keypair_files(base_path: &Path) -> Result<(PathBuf, PathBuf)> {
         "\"publickey\"\n{{\n\t\"type\"\t\"rsa\"\n\t\"rsa_public_key\"\t\"{pub_hex}\"\n}}\n"
     );
 
-    let base_str = base_path.to_string_lossy();
-    let priv_path = PathBuf::from(format!("{base_str}.privatekey.vdf"));
-    let pub_path = PathBuf::from(format!("{base_str}.publickey.vdf"));
+    let raw_str = base_path.to_string_lossy();
+    let base_trimmed = raw_str
+        .strip_suffix(".privatekey.vdf")
+        .or_else(|| raw_str.strip_suffix(".publickey.vdf"))
+        .or_else(|| raw_str.strip_suffix(".vdf"))
+        .unwrap_or(&raw_str);
+    let priv_path = PathBuf::from(format!("{base_trimmed}.privatekey.vdf"));
+    let pub_path = PathBuf::from(format!("{base_trimmed}.publickey.vdf"));
     if let Some(p) = priv_path.parent() {
         if !p.as_os_str().is_empty() {
             fs::create_dir_all(p)?;

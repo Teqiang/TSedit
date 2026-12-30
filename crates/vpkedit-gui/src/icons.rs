@@ -376,6 +376,7 @@ impl IconAtlas {
             ("error", include_bytes!("../../../assets/icons/error.png").as_slice()),
             ("kofi", include_bytes!("../../../assets/icons/kofi.png").as_slice()),
             ("app_logo", include_bytes!("../../../assets/logo.png").as_slice()),
+            ("missing_question", include_bytes!("../../../assets/icons/missing_question.png").as_slice()),
         ] {
             if let Some(tex) = load_png_icon(ctx, &format!("vpkedit_ui_{name}"), bytes) {
                 ui_icons.insert(name, tex);
@@ -497,6 +498,23 @@ impl IconAtlas {
                 ext_textures.insert(ext, tex);
             }
         }
+        // Custom Hammer++ logo for .bsp and custom PCF particle icon for .pcf
+        if let Some(tex) = load_png_icon(
+            ctx,
+            "tsedit_custom_bsp_hammer",
+            include_bytes!("../../../assets/icons/hammer_bsp.png"),
+        ) {
+            ext_textures.insert("bsp", tex.clone());
+            textures.insert(IconKind::Map, tex);
+        }
+        if let Some(tex) = load_png_icon(
+            ctx,
+            "tsedit_custom_pcf_particle",
+            include_bytes!("../../../assets/icons/pcf_particle.png"),
+        ) {
+            ext_textures.insert("pcf", tex.clone());
+            textures.insert(IconKind::Dmx, tex);
+        }
         if let Some(t) = ext_textures.get("ctx").cloned() {
             ext_textures.insert("ekv", t);
         }
@@ -587,8 +605,8 @@ impl IconAtlas {
         if !matches!(kind, IconKind::Folder | IconKind::FolderOpen) {
             let lower = name_or_path.to_ascii_lowercase();
             if let Some((_, raw_ext)) = lower.rsplit_once('.') {
-                // Keep exact custom icons for VTF, VPK, and Squirrel (.nut / .gnut / .nuc)
-                if matches!(raw_ext, "vtf" | "xtf" | "vpk" | "nut" | "gnut" | "nuc") {
+                // Keep exact custom icons for VTF, VPK, Squirrel (.nut/.gnut/.nuc), Hammer++ BSP, and PCF particles
+                if matches!(raw_ext, "vtf" | "xtf" | "vpk" | "nut" | "gnut" | "nuc" | "bsp" | "pcf") {
                     if let Some(tex) = self.ext_textures.get(raw_ext) {
                         paint_shadowed_tex(painter, tex.id(), rect, Color32::WHITE, dark);
                         return;

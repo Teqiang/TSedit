@@ -55,7 +55,7 @@ impl DmxPreview {
                 egui::RichText::new(s.dmx_title)
                     .strong()
                     .size(13.0)
-                    .color(Color32::WHITE),
+                    .color(accent_color(dark)),
             );
             ui.separator();
             ui.label(
@@ -68,24 +68,22 @@ impl DmxPreview {
                     doc.elements.len()
                 ))
                 .font(egui::FontId::monospace(11.5))
-                .color(Color32::from_rgb(255, 245, 232)),
+                .color(text_secondary(dark)),
             );
             ui.separator();
             egui::Frame::new()
-                .fill(Color32::from_rgba_unmultiplied(18, 20, 26, 195))
-                .stroke(Stroke::new(1.0_f32, Color32::from_rgba_unmultiplied(255, 255, 255, 90)))
-                .corner_radius(CornerRadius::same(6))
+                .fill(if dark { crate::theme::HL_WELL } else { crate::theme::LT_WELL })
+                .stroke(Stroke::new(1.0_f32, border_color(dark)))
+                .corner_radius(CornerRadius::same(4))
                 .inner_margin(Margin::symmetric(8, 3))
                 .show(ui, |ui| {
-                    let prev_txt = ui.visuals().override_text_color;
-                    ui.visuals_mut().override_text_color = Some(Color32::WHITE);
                     ui.horizontal(|ui| {
                         ui.add(
                             egui::TextEdit::singleline(&mut self.filter)
                                 .frame(false)
                                 .hint_text(
                                     egui::RichText::new(s.dmx_filter_hint)
-                                        .color(Color32::from_rgb(176, 184, 198)),
+                                        .color(text_muted(dark)),
                                 )
                                 .desired_width(200.0),
                         );
@@ -93,7 +91,6 @@ impl DmxPreview {
                             self.filter.clear();
                         }
                     });
-                    ui.visuals_mut().override_text_color = prev_txt;
                 });
             ui.separator();
             if ui.add(segment_button(s.dmx_expand_all, self.expand_mode == Some(true), dark)).clicked() {

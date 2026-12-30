@@ -236,9 +236,19 @@ static VOID WINAPI tsedit_CoTaskMemFree(LPVOID pv) {
 }
 
 /* IAT pointer overrides resolved before import libraries by MSVC link.exe */
+#ifdef _M_IX86
+/* External x86 tail-jump shims referenced by assets/win7_compat_x86.asm (__imp__* IAT slots) */
+__declspec(naked) void __stdcall tsedit_x86_GetSystemTimePreciseAsFileTime(void) { __asm { jmp tsedit_GetSystemTimePreciseAsFileTime } }
+__declspec(naked) void __stdcall tsedit_x86_ProcessPrng(void) { __asm { jmp tsedit_ProcessPrng } }
+__declspec(naked) void __stdcall tsedit_x86_WaitOnAddress(void) { __asm { jmp tsedit_WaitOnAddress } }
+__declspec(naked) void __stdcall tsedit_x86_WakeByAddressSingle(void) { __asm { jmp tsedit_WakeByAddressSingle } }
+__declspec(naked) void __stdcall tsedit_x86_WakeByAddressAll(void) { __asm { jmp tsedit_WakeByAddressAll } }
+__declspec(naked) void __stdcall tsedit_x86_CoTaskMemFree(void) { __asm { jmp tsedit_CoTaskMemFree } }
+#else
 const void* const __imp_GetSystemTimePreciseAsFileTime = (const void*)tsedit_GetSystemTimePreciseAsFileTime;
 const void* const __imp_ProcessPrng = (const void*)tsedit_ProcessPrng;
 const void* const __imp_WaitOnAddress = (const void*)tsedit_WaitOnAddress;
 const void* const __imp_WakeByAddressSingle = (const void*)tsedit_WakeByAddressSingle;
 const void* const __imp_WakeByAddressAll = (const void*)tsedit_WakeByAddressAll;
 const void* const __imp_CoTaskMemFree = (const void*)tsedit_CoTaskMemFree;
+#endif

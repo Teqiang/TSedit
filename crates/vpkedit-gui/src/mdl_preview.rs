@@ -1598,9 +1598,13 @@ fn discover_native_source_anim_libs() -> &'static [NativeAnimEntry] {
         let mut out = Vec::new();
         let candidates: &[(&str, &str)] = &[
             ("L4D2 (SFM)", r"C:\Program Files (x86)\Steam\steamapps\common\SourceFilmmaker\game\left4dead2_movies\models\survivors"),
+            ("L4D2 (SFM x86)", r"C:\Program Files\Steam\steamapps\common\SourceFilmmaker\game\left4dead2_movies\models\survivors"),
             ("L4D2", r"C:\Program Files (x86)\Steam\steamapps\common\Left 4 Dead 2\left4dead2\models\survivors"),
+            ("L4D2 (x86)", r"C:\Program Files\Steam\steamapps\common\Left 4 Dead 2\left4dead2\models\survivors"),
             ("HL2 (SFM)", r"C:\Program Files (x86)\Steam\steamapps\common\SourceFilmmaker\game\hl2\models"),
+            ("HL2 (SFM x86)", r"C:\Program Files\Steam\steamapps\common\SourceFilmmaker\game\hl2\models"),
             ("TF2 (SFM)", r"C:\Program Files (x86)\Steam\steamapps\common\SourceFilmmaker\game\tf\models\player"),
+            ("TF2 (SFM x86)", r"C:\Program Files\Steam\steamapps\common\SourceFilmmaker\game\tf\models\player"),
         ];
         let mut seen_keys = std::collections::HashSet::new();
 
@@ -1617,11 +1621,16 @@ fn discover_native_source_anim_libs() -> &'static [NativeAnimEntry] {
                 }
             }
         }
-        let default_l4d2 = std::path::Path::new(r"C:\Program Files (x86)\Steam\steamapps\common\Left 4 Dead 2");
-        for sub in ["update", "left4dead2_dlc3", "left4dead2_dlc2", "left4dead2_dlc1", "left4dead2"] {
-            let vp = default_l4d2.join(sub).join("pak01_dir.vpk");
-            if vp.is_file() && !l4d2_vpks.contains(&vp) {
-                l4d2_vpks.push(vp);
+        for default_root in [
+            r"C:\Program Files (x86)\Steam\steamapps\common\Left 4 Dead 2",
+            r"C:\Program Files\Steam\steamapps\common\Left 4 Dead 2",
+        ] {
+            let default_l4d2 = std::path::Path::new(default_root);
+            for sub in ["update", "left4dead2_dlc3", "left4dead2_dlc2", "left4dead2_dlc1", "left4dead2"] {
+                let vp = default_l4d2.join(sub).join("pak01_dir.vpk");
+                if vp.is_file() && !l4d2_vpks.contains(&vp) {
+                    l4d2_vpks.push(vp);
+                }
             }
         }
 
@@ -2226,6 +2235,7 @@ impl MdlPreview {
                     ShadingMode::ShadedUntextured
                 };
                 self.resolved_textures = textures;
+                self.inspector_ui.mat_thumbs.clear();
                 self.model_variants = build_model_variants(&baked, &self.resolved_textures);
                 self.active_variant = 0;
                 self.eye_mat_mask = eye_mat_mask;
@@ -2687,9 +2697,15 @@ impl MdlPreview {
                 ui.separator();
                 if ui.add(segment_button(s.mdl_title, self.show_info_panel, dark)).clicked() {
                     self.show_info_panel = !self.show_info_panel;
+                    if self.show_info_panel {
+                        self.show_properties = false;
+                    }
                 }
                 if ui.add(segment_button(s.prop_btn, self.show_properties, dark)).clicked() {
                     self.show_properties = !self.show_properties;
+                    if self.show_properties {
+                        self.show_info_panel = false;
+                    }
                 }
             });
 
@@ -2781,6 +2797,7 @@ impl MdlPreview {
                             jump_to_entry: &mut self.jump_to_entry,
                             play_embedded_seq: &mut play_embedded_seq,
                             ui_state: &mut self.inspector_ui,
+                            icons,
                             es,
                             dark,
                         },
@@ -3698,8 +3715,9 @@ impl MdlPreview {
         let prev_model_vel = self.model_vel;
         let prev_pinch_vel = self.pinch_pull_vel;
 
+        let is_dark_room = !self.light_test_mode && self.backdrop == BackdropColor::DarkRoom;
         let sfm_multi_lights_on = !self.light_test_mode
-            && (self.custom_lights_enabled || self.sfm_env != InGameEnvPreset::StudioTcc);
+            && (is_dark_room || self.custom_lights_enabled || self.sfm_env != InGameEnvPreset::StudioTcc);
 
         // White light or active SFM engine light X/Y/Z axis handle & center orb dragging
         if show_overlay
@@ -4272,8 +4290,9 @@ impl MdlPreview {
             && self.backdrop == BackdropColor::Theme
             && self.sfm_env != InGameEnvPreset::StudioTcc;
         let is_studio_backdrop = !self.light_test_mode && self.backdrop == BackdropColor::Studio;
+        let is_dark_room = !self.light_test_mode && self.backdrop == BackdropColor::DarkRoom;
 
-        let clear_bg = if self.light_test_mode {
+        let clear_bg = if self.light_test_mode || is_dark_room {
             Color32::BLACK
         } else if let Some(pure) = self.backdrop.pure_color() {
             pure
@@ -4459,10 +4478,16 @@ impl MdlPreview {
                 .unwrap_or_default();
             let mut renderer = render_state.renderer.write();
             let id = gpu.ensure_target(&render_state.device, &mut renderer, vp_w, vp_h);
+            let active_lights: &[SfmSceneLight] = if self.custom_lights_enabled || self.sfm_env != InGameEnvPreset::StudioTcc {
+                &self.sfm_lights
+            } else {
+                &[]
+            };
             let sfm_render_env = SfmSceneRenderEnv {
                 preset: self.sfm_env,
-                lights: &self.sfm_lights,
+                lights: active_lights,
                 active: sfm_multi_lights_on,
+                dark_room: is_dark_room,
                 draw_stage_floor: self.sfm_env != InGameEnvPreset::StudioTcc && self.backdrop == BackdropColor::Theme,
                 draw_studio_shadow: is_studio_backdrop,
                 studio_floor: self.studio_floor,
@@ -6651,6 +6676,7 @@ pub(crate) struct SfmSceneRenderEnv<'a> {
     pub preset: InGameEnvPreset,
     pub lights: &'a [SfmSceneLight],
     pub active: bool,
+    pub dark_room: bool,
     pub draw_stage_floor: bool,
     pub draw_studio_shadow: bool,
     pub studio_floor: StudioFloorStyle,
@@ -6672,6 +6698,7 @@ impl Default for SfmSceneRenderEnv<'static> {
             preset: InGameEnvPreset::StudioTcc,
             lights: &[],
             active: false,
+            dark_room: false,
             draw_stage_floor: false,
             draw_studio_shadow: false,
             studio_floor: StudioFloorStyle::Smooth,
@@ -7349,7 +7376,17 @@ pub(crate) fn render_model_pass_sfm(
         None => [0.0, 0.0, distance, 0.0],
     };
 
-    let (amb_top, amb_bot, fog_rgb, fog_dens, exposure, _) = env_atmosphere(sfm_env.preset);
+    let (mut amb_top, mut amb_bot, fog_rgb, mut fog_dens, mut exposure, _) = env_atmosphere(sfm_env.preset);
+    if sfm_env.dark_room {
+        amb_top = [0.0, 0.0, 0.0];
+        amb_bot = [0.0, 0.0, 0.0];
+        fog_dens = 0.0;
+        exposure = 1.15;
+    } else if sfm_env.active && sfm_env.preset == InGameEnvPreset::StudioTcc {
+        // Restrained fill when custom studio lights are active so user lights clearly sculpt the model
+        amb_top = [0.08, 0.09, 0.11];
+        amb_bot = [0.03, 0.035, 0.045];
+    }
     let mut lights_pos = [[0.0f32; 4]; 6];
     let mut lights_dir = [[0.0f32; 4]; 6];
     let mut lights_col = [[0.0f32; 4]; 6];
@@ -7483,9 +7520,10 @@ pub(crate) fn render_model_pass_sfm(
             }
         }
 
-        // Draw studio floor reference grid + XYZ axes (hidden in Studio mode, dark light-test, or in-game stage floor)
+        // Draw studio floor reference grid + XYZ axes (hidden in Studio, Dark Room, dark light-test, or in-game stage floor)
         if show_grid
             && !sfm_env.draw_studio_shadow
+            && !sfm_env.dark_room
             && sfm_env.white_light_yup.is_none()
             && !sfm_env.draw_stage_floor
             && gpu.grid_vertex_count > 0
@@ -7553,10 +7591,11 @@ pub(crate) fn render_model_pass_sfm(
                 pass_list[bucket].push((mi, tex_idx));
             }
 
-            // Multi-light stencil-clean projected ground shadow pass in Studio backdrop (zero hormiguero, softens under multiple lights)
-            if sfm_env.draw_studio_shadow {
-                let shadow_casters: Vec<(Vec3, f32)> = if sfm_env.active {
-                    let enabled: Vec<(Vec3, f32)> = sfm_env
+            // Unified single stencil-clean projected ground shadow in Studio backdrop (never duplicates across multiple lights,
+            // and washes out smoothly as multi-light illumination increases)
+            if sfm_env.draw_studio_shadow && !sfm_env.dark_room {
+                let shadow_caster: Option<(Vec3, f32)> = if sfm_env.active && light_count > 0 {
+                    let enabled: Vec<(Vec3, f32, f32)> = sfm_env
                         .lights
                         .iter()
                         .filter(|l| l.enabled)
@@ -7568,36 +7607,34 @@ pub(crate) fn render_model_pass_sfm(
                                     + 0.0722 * (l.color[2] as f32 / 255.0));
                             if lum > 0.02 {
                                 let dir = (l.pos_yup - model_mid).normalize_or(Vec3::new(0.42, 0.78, 0.56));
-                                Some((dir, lum))
+                                let elev = dir.y.max(0.0);
+                                Some((dir, lum, elev))
                             } else {
                                 None
                             }
                         })
                         .collect();
                     if enabled.is_empty() {
-                        Vec::new()
+                        Some((Vec3::new(0.42, 0.78, 0.56).normalize(), 0.38))
                     } else {
-                        let total_lum: f32 = enabled.iter().map(|&(_, l)| l).sum();
-                        let max_lum: f32 = enabled.iter().map(|&(_, l)| l).fold(0.0, f32::max);
-                        let fill_wash = 1.0 / (1.0 + 0.42 * (total_lum - max_lum).max(0.0));
-                        enabled
-                            .into_iter()
-                            .map(|(d, lum)| {
-                                let w = lum / total_lum.max(0.01);
-                                let alpha = (0.44 * w * fill_wash).clamp(0.015, 0.46);
-                                (d, alpha)
-                            })
-                            .collect()
+                        let total_lum: f32 = enabled.iter().map(|&(_, l, _)| l).sum();
+                        let mut dom = &enabled[0];
+                        for cand in &enabled {
+                            if cand.1 * (0.4 + cand.2) > dom.1 * (0.4 + dom.2) {
+                                dom = cand;
+                            }
+                        }
+                        let fill_wash = 1.0 / (1.0 + 0.55 * (total_lum - dom.1).max(0.0));
+                        let dominance_ratio = (dom.1 / total_lum.max(0.01)).clamp(0.15, 1.0);
+                        let alpha = (0.44 * dominance_ratio * fill_wash).clamp(0.0, 0.44);
+                        (alpha > 0.02).then_some((dom.0, alpha))
                     }
                 } else {
-                    vec![(Vec3::new(0.42, 0.78, 0.56).normalize(), 0.42)]
+                    Some((Vec3::new(0.42, 0.78, 0.56).normalize(), 0.42))
                 };
 
-                let py = min_v.y - 0.015;
-                for (si, (key_dir_w, shadow_alpha)) in shadow_casters.into_iter().enumerate() {
-                    if shadow_alpha < 0.02 {
-                        continue;
-                    }
+                if let Some((key_dir_w, shadow_alpha)) = shadow_caster {
+                    let py = min_v.y - 0.015;
                     let ly = key_dir_w.y.max(0.32);
                     let rx = (key_dir_w.x / ly).clamp(-2.0, 2.0);
                     let rz = (key_dir_w.z / ly).clamp(-2.0, 2.0);
@@ -7614,15 +7651,15 @@ pub(crate) fn render_model_pass_sfm(
                         normal_mat: normal_mat.to_cols_array_2d(),
                         eye_pos: [model_mid.x, py, model_mid.z, 0.0],
                         params: [8.0, 0.0, if is_dark { 1.0 } else { 0.0 }, 0.0],
-                        mat_props: [0.0; 4],
+                        mat_props: [0.0, 0.0, 0.0, if sfm_env.active && light_count > 0 { 8.0 } else { 0.0 }],
                         mat_fresnel: [0.0; 4],
-                        ambient_top: [0.0; 4],
-                        ambient_bot: [0.0; 4],
+                        ambient_top: [amb_top[0], amb_top[1], amb_top[2], 4.0],
+                        ambient_bot: [amb_bot[0], amb_bot[1], amb_bot[2], py],
                         fog_params: [0.0; 4],
-                        scene_params: [0.0, 0.0, shadow_alpha, model_radius],
-                        lights_pos: [[0.0; 4]; 6],
-                        lights_dir: [[0.0; 4]; 6],
-                        lights_col: [[0.0; 4]; 6],
+                        scene_params: [light_count as f32, 0.0, shadow_alpha, model_radius],
+                        lights_pos,
+                        lights_dir,
+                        lights_col,
                         mat_tint: [1.0, 1.0, 1.0, 1.0],
                         workbench: [0.0; 4],
                     };
@@ -7631,7 +7668,7 @@ pub(crate) fn render_model_pass_sfm(
                     slot_idx += 1;
 
                     rpass.set_pipeline(&gpu.pipeline_shadow);
-                    rpass.set_stencil_reference((si as u32) + 1);
+                    rpass.set_stencil_reference(1);
                     rpass.set_bind_group(0, &gpu.uniform_bg, &[dyn_offset]);
                     rpass.set_bind_group(1, &gpu.checker_bg, &[]);
                     rpass.set_vertex_buffer(0, vbuf.slice(..));
@@ -7678,7 +7715,7 @@ pub(crate) fn render_model_pass_sfm(
                     if sp.selfillum {
                         flags_bits |= 4;
                     }
-                    if sfm_env.active && light_count > 0 {
+                    if sfm_env.active && (light_count > 0 || sfm_env.dark_room) {
                         flags_bits |= 8;
                     }
                     if bucket == 2 {
@@ -7689,6 +7726,9 @@ pub(crate) fn render_model_pass_sfm(
                     }
                     if sp.pulse_pbr {
                         flags_bits |= 64;
+                    }
+                    if sfm_env.dark_room {
+                        flags_bits |= 128;
                     }
                     let bump_strength = if sp.has_bumpmap { 1.0 } else { 0.0 };
                     let phong_boost = if sp.phong {
@@ -10225,7 +10265,11 @@ mod coachbot_tests {
                 }
             }
         }
-        let instance = wgpu::Instance::default();
+        let mut instance_desc = wgpu::InstanceDescriptor::from_env_or_default();
+        if cfg!(target_arch = "x86") {
+            instance_desc.flags = wgpu::InstanceFlags::empty().with_env();
+        }
+        let instance = wgpu::Instance::new(&instance_desc);
         if let Some(adapter) = block_on_sync(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) {
             if let Ok((device, queue)) = block_on_sync(adapter.request_device(&wgpu::DeviceDescriptor::default(), None)) {
                 let mut gpu = MdlGpuState::new(&device, &queue);
@@ -10333,7 +10377,11 @@ mod coachbot_tests {
             r"C:\Program Files (x86)\Steam\steamapps\common\Left 4 Dead 2\left4dead2\addons\workshop\3501317781.vpk",
             r"C:\Program Files (x86)\Steam\steamapps\common\Left 4 Dead 2\left4dead2\addons\workshop\3622984771.vpk",
         ];
-        let instance = wgpu::Instance::default();
+        let mut instance_desc = wgpu::InstanceDescriptor::from_env_or_default();
+        if cfg!(target_arch = "x86") {
+            instance_desc.flags = wgpu::InstanceFlags::empty().with_env();
+        }
+        let instance = wgpu::Instance::new(&instance_desc);
         let adapter = block_on_sync(instance.request_adapter(&wgpu::RequestAdapterOptions::default()));
         let dev_q = adapter.and_then(|a| block_on_sync(a.request_device(&wgpu::DeviceDescriptor::default(), None)).ok());
 
@@ -10434,6 +10482,157 @@ mod coachbot_tests {
             );
             assert!(load_ms < 8000.0, "model load took too long: {load_ms}ms");
         }
+    }
+
+    #[test]
+    fn dark_room_and_multi_light_shadow_render_cleanly() {
+        assert_eq!(BackdropColor::DarkRoom.label(true), "Cuarto Oscuro");
+        assert_eq!(BackdropColor::DarkRoom.label(false), "Dark Room");
+        assert_eq!(BackdropColor::DarkRoom.pure_color(), Some(Color32::BLACK));
+
+        fn block_on_sync<F: std::future::Future>(mut fut: F) -> F::Output {
+            use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
+            unsafe fn clone(p: *const ()) -> RawWaker { RawWaker::new(p, &VTABLE) }
+            unsafe fn noop(_: *const ()) {}
+            static VTABLE: RawWakerVTable = RawWakerVTable::new(clone, noop, noop, noop);
+            let waker = unsafe { Waker::from_raw(RawWaker::new(std::ptr::null(), &VTABLE)) };
+            let mut cx = Context::from_waker(&waker);
+            let mut pinned = unsafe { std::pin::Pin::new_unchecked(&mut fut) };
+            loop {
+                match pinned.as_mut().poll(&mut cx) {
+                    Poll::Ready(val) => return val,
+                    Poll::Pending => std::thread::yield_now(),
+                }
+            }
+        }
+        let mut instance_desc = wgpu::InstanceDescriptor::from_env_or_default();
+        if cfg!(target_arch = "x86") {
+            instance_desc.flags = wgpu::InstanceFlags::empty().with_env();
+        }
+        let instance = wgpu::Instance::new(&instance_desc);
+        let Some(adapter) = block_on_sync(instance.request_adapter(&wgpu::RequestAdapterOptions::default())) else {
+            return;
+        };
+        let Ok((device, queue)) = block_on_sync(adapter.request_device(&wgpu::DeviceDescriptor::default(), None)) else {
+            return;
+        };
+        let mut gpu = MdlGpuState::new(&device, &queue);
+        let mesh = BakedModel {
+            name: "darkroom_quad".into(),
+            vertices: vec![
+                vpkedit_core::mdl::MdlVertex { pos: [-10.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.0, 0.0] },
+                vpkedit_core::mdl::MdlVertex { pos: [10.0, 0.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [1.0, 0.0] },
+                vpkedit_core::mdl::MdlVertex { pos: [0.0, 20.0, 0.0], normal: [0.0, 0.0, 1.0], uv: [0.5, 1.0] },
+            ],
+            meshes: vec![vpkedit_core::mdl::MdlSubMesh {
+                material_index: 0,
+                indices: vec![0, 1, 2],
+                bodypart_idx: 0,
+                submodel_idx: 0,
+            }],
+            material_names: vec!["default".into()],
+            hull_min: [-10.0, 0.0, 0.0],
+            hull_max: [10.0, 20.0, 1.0],
+            ..Default::default()
+        };
+        upload_model_to_gpu(&device, &queue, &mut gpu, &mesh, &[]);
+        let color_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("DrC"),
+            size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Rgba8Unorm,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let depth_tex = device.create_texture(&wgpu::TextureDescriptor {
+            label: Some("DrD"),
+            size: wgpu::Extent3d { width: 64, height: 64, depth_or_array_layers: 1 },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: wgpu::TextureFormat::Depth24PlusStencil8,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        gpu.render_target = Some(RenderTarget {
+            width: 64,
+            height: 64,
+            _color_tex: color_tex.clone(),
+            color_view: color_tex.create_view(&wgpu::TextureViewDescriptor::default()),
+            depth_view: depth_tex.create_view(&wgpu::TextureViewDescriptor::default()),
+            egui_tex_id: egui::TextureId::default(),
+        });
+
+        // Case 1: Dark room with 0 active lights -> pitch black unlit output
+        let env_unlit = SfmSceneRenderEnv {
+            lights: &[],
+            active: false,
+            dark_room: true,
+            draw_stage_floor: false,
+            draw_studio_shadow: false,
+            ..Default::default()
+        };
+        render_model_pass_sfm(
+            &device,
+            &queue,
+            &mut gpu,
+            &mesh,
+            0,
+            ShadingMode::ShadedTextured,
+            false,
+            false,
+            false,
+            45.0,
+            Vec3::new(0.0, 10.0, 0.0),
+            60.0,
+            Quat::IDENTITY,
+            false,
+            Color32::BLACK,
+            &env_unlit,
+        );
+        // Case 2: Multiple lights in Studio mode with unified single floor shadow
+        let base_light = SfmSceneLight {
+            name: "Test".into(),
+            enabled: true,
+            kind: SfmLightKind::Spot,
+            pos_yup: Vec3::new(40.0, 80.0, 40.0),
+            aim_offset_yup: Vec3::new(0.0, 10.0, 0.0),
+            color: [255, 240, 220],
+            intensity: 2.0,
+            range: 300.0,
+            cone_fov_deg: 65.0,
+        };
+        let lights = vec![base_light; 3];
+        let env_multi = SfmSceneRenderEnv {
+            lights: &lights,
+            active: true,
+            dark_room: false,
+            draw_stage_floor: true,
+            draw_studio_shadow: true,
+            studio_floor: StudioFloorStyle::Smooth,
+            ..Default::default()
+        };
+        render_model_pass_sfm(
+            &device,
+            &queue,
+            &mut gpu,
+            &mesh,
+            0,
+            ShadingMode::SaturatedLit,
+            true,
+            true,
+            true,
+            45.0,
+            Vec3::new(0.0, 10.0, 0.0),
+            60.0,
+            Quat::IDENTITY,
+            false,
+            Color32::from_rgb(38, 40, 44),
+            &env_multi,
+        );
+        device.poll(wgpu::Maintain::Wait);
     }
 }
 

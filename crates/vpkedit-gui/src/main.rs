@@ -15,9 +15,11 @@ mod dmx_preview;
 mod hex_preview;
 mod i18n;
 mod icons;
+mod live_monitor;
 mod mdl_panels;
 mod mdl_preview;
 mod options;
+mod pcf_preview;
 mod res_preview;
 mod steam_art;
 mod text_preview;
@@ -60,6 +62,11 @@ fn main() -> eframe::Result<()> {
         // Ensure Windows 7 (Vulkan / OpenGL fallback when DX12 unavailable), Windows 10/11, and Linux all initialize reliably
         create_new.instance_descriptor.backends = eframe::egui_wgpu::wgpu::Backends::from_env()
             .unwrap_or(eframe::egui_wgpu::wgpu::Backends::PRIMARY | eframe::egui_wgpu::wgpu::Backends::GL);
+        #[cfg(target_arch = "x86")]
+        {
+            // Avoid 32-bit Vulkan debug-utils callback alignment panics in wgpu-hal
+            create_new.instance_descriptor.flags = eframe::egui_wgpu::wgpu::InstanceFlags::empty().with_env();
+        }
     }
 
     let options = eframe::NativeOptions {

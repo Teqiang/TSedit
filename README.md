@@ -2,22 +2,28 @@
 
 <img src="assets/tsedit_banner.jpg" alt="TSedit Banner" width="760" />
 
-# TSedit v0.5 (BETA) — Advanced VPK File Explorer
+# TSedit v0.6 (BETA) — Advanced VPK File Explorer
 
 **Native high-performance Source Engine archive explorer, 3D model studio, texture editor, and VGUI toolkit built with Rust, C++17, and WebGPU/WGSL.**
 
-[![Platform](https://img.shields.io/badge/Platform-Windows%207%20%7C%2010%20%7C%2011%20%7C%20Linux%20(X11%2FWayland)-blue?style=for-the-badge)](#downloads)
+[![Platform](https://img.shields.io/badge/Platform-Windows%207%20%7C%2010%20%7C%2011%20(x32%20%26%20x64)%20%7C%20Linux%20(X11%2FWayland)-blue?style=for-the-badge)](#downloads)
 [![Stack](https://img.shields.io/badge/Core-Rust%20%2B%20C%2B%2B17%20%2B%20WGSL-orange?style=for-the-badge)](#architecture)
 [![GitHub Release](https://img.shields.io/github/v/release/Teqiang/TSedit?include_prereleases&style=for-the-badge&color=success)](https://github.com/Teqiang/TSedit/releases)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=for-the-badge)](LICENSE)
 
-[Downloads](https://github.com/Teqiang/TSedit/releases) • [What's New](#whats-new-in-tsedit-v05-beta) • [AddonInfo Format](#extended-addoninfotxt--addonvideogif-system) • [Discord](https://discord.com/invite/vTC7KCt3BD) • [Ko-fi](https://ko-fi.com/teqiang) • [PayPal](https://paypal.me/TeqiangTest)
+[Downloads](https://github.com/Teqiang/TSedit/releases) • [What's New](#whats-new-in-tsedit-v06-beta) • [AddonInfo Format](#extended-addoninfotxt--addonvideogif-system) • [Discord](https://discord.com/invite/vTC7KCt3BD) • [Ko-fi](https://ko-fi.com/teqiang) • [PayPal](https://paypal.me/TeqiangTest)
 
 </div>
 
 ---
 
-## What's New in TSedit v0.5 (BETA)
+## What's New in TSedit v0.6 (BETA)
+
+- **Native 32-bit (x32) & 64-bit (x64) PC Support:** Added full Windows 32-bit (`x32`) builds alongside 64-bit (`x64`) with `/LARGEADDRESSAWARE` (up to 4 GB virtual address space on 64-bit hosts / 3 GB on 32-bit Windows), 32-bit Steam/Source game auto-discovery (`Program Files\Steam`), 32-bit `wgpu` compatibility, and static Windows 7 MASM IAT shims (`assets/win7_compat_x86.asm`). Both **32-bit (x32)** and **64-bit (x64)** portable EXEs and installers run on **Windows 7 (SP1), Windows 10, and Windows 11** with zero external runtime DLLs.
+- **Studio Charcoal UI Redesign & Custom Format Icons:** Matte dark studio theme (`#1D1F21` / `#26292C` / `#3A3E42` with crisp `#E0853A` accent highlights), custom Hammer++ icon for `.bsp` maps, custom particle icon for `.pcf` files, and clean image viewing without VTF prompts on `.png`/`.jpg`/`.gif` assets.
+- **Interactive `.pcf` Particle Viewer & Editor:** Built-in Source Particle Editor studio featuring left-side effect hierarchy, real-time 3D sprite simulation (transport controls, speed, loop, circle/floor, control point manipulation), and a right-side inspector with Undo/Redo, Live Property Search, Initializers/Operators/Emitters/Renderers/Forces/Constraints/Children CRUD, and binary `.pcf` serialization.
+- **Upgraded Audio Visualizer & Properties Inspector:** Per-channel Peak + RMS waveform with Source RIFF `cue` markers, live dBFS Peak/RMS/Hold meters, playback speed/loop controls, and a dedicated right-side Audio Properties panel (codec, WAV bit depth, sample rate, dynamics, crest factor, and `LIST/INFO`/`smpl` tags).
+- **3D Studio Lighting, Shadows, Dark Room & Right-Side Materials:** Unified single-caster ground shadow with light-wash attenuation (no duplicate multi-light shadows), pitch-black **Dark Room** backdrop (`Cuarto Oscuro`) where only configured lights illuminate the model, refined eyeball gaze convergence/UV handling, and a right-side Materials panel with live `.vtf` texture thumbnails (or missing `?` glyph fallback).
 
 **TSedit** is built as a next-generation, all-in-one modding successor to **[VPKEdit](https://github.com/craftablescience/VPKEdit)** (originally created by **craftablescience**). Using architectural foundations and format references from VPKEdit's source code alongside open-source Source Engine tooling, TSedit expands far beyond standard archive browsing into a unified native studio:
 
@@ -31,7 +37,7 @@
 
 ## Key Features
 
-- **Native Speed & Cross-Platform Reach:** Single portable executable (`~20 MB`, zero `.NET` or Visual C++ Redistributable required) engineered for **Windows 7 (SP1), Windows 10, Windows 11 (x64)** and **Linux (X11 / Wayland)**.
+- **Native Speed & Cross-Platform Reach:** Single portable executable (`~20 MB`, zero `.NET` or Visual C++ Redistributable required) engineered for **Windows 7 (SP1), Windows 10, Windows 11 (32-bit x32 & 64-bit x64)** and **Linux (X11 / Wayland)**.
 - **Advanced VPK Explorer:** Reorderable multi-tabs, instant search and format filtering (`3D`, `VTF`, `TEXT`, `RES`, `DLL`, etc.), multi-select drag-and-drop folder organization, full pack creation/editing, and Steam game Workshop shortcuts.
 - **3D Studio & Source Character Tools (`MDL` / `VVD` / `VTX` / GoldSrc `v10`):**
   - Native Source animation playback with sequence filtering, pose parameters, events, bodygroup variants (`Skin` / presets), hitboxes, attachments, and `.phy` collision visualization.
@@ -159,32 +165,39 @@ Creators can copy this updated `addoninfo.txt` template into their VPK mods so T
 | `crates/vpkedit-core` | **Rust** | VPK/BSP/MDL/VTF/DMX/PE containers, KV1/`addoninfo` parser, Steam discovery & safe FFI bridge (`cpp_bridge.rs`) |
 | `crates/vpkedit-gui` | **Rust + WGSL** | GPU-accelerated `eframe`/`wgpu` studio UI, Workbench shaders (`assets/shaders/mdl.wgsl`), VTF/RES/3D editors & Discord RPC |
 | `crates/vpkedit-cli` | **Rust** | Command-line VPK inspection & packing (`tseditcli`) |
-| `crates/tsedit-installer` | **Rust** | Self-extracting Windows 7/10/11 portable setup (`TSedit-v0.5-BETA-Setup-Portable.exe`) |
+| `crates/tsedit-installer` | **Rust** | Self-extracting Windows 7/10/11 (x32 & x64) & Linux portable setup (`TSedit-v0.6-BETA-Setup-Portable-x64.exe` / `TSedit-v0.6-BETA-Setup-Portable-x32.exe`) |
 
 ---
 
 ## Downloads
 
 Grab the latest pre-built binaries directly from **[GitHub Releases](https://github.com/Teqiang/TSedit/releases)**:
-- `TSedit-v0.5-BETA-Setup-Portable.exe` — All-in-one installer / portable launcher for Windows 7 / 10 / 11 (x64).
-- `TSedit-v0.5-BETA-Windows-x64-Portable.zip` — Standalone portable archive.
+- `TSedit-v0.6-BETA-Setup-Portable-x64.exe` — All-in-one installer / portable launcher for Windows 7 / 10 / 11 (64-bit x64).
+- `TSedit-v0.6-BETA-Setup-Portable-x32.exe` — All-in-one installer / portable launcher for Windows 7 / 10 / 11 (32-bit x32).
+- `TSedit-v0.6-BETA-Windows-x64-Portable.zip` — Standalone portable archive (64-bit x64).
+- `TSedit-v0.6-BETA-Windows-x32-Portable.zip` — Standalone portable archive (32-bit x32).
 
 ---
 
 ## Building from Source
 
-### Windows (7 / 10 / 11 x64)
+### Windows (7 / 10 / 11 — 64-bit x64 & 32-bit x32)
 **Requirements:**
-- Rust (`stable-x86_64-pc-windows-msvc`)
-- Visual Studio / Build Tools with C++ Desktop Workload (`vcvars64.bat`)
+- Rust (`stable-x86_64-pc-windows-msvc` and 32-bit MSVC target via `rustup target add i686-pc-windows-msvc`)
+- Visual Studio / Build Tools with C++ Desktop Workload (`vcvarsall.bat` / MASM `ml.exe`)
 
-Run `BUILD.bat` or in a Visual Studio x64 Native Tools prompt:
+Run `BUILD.bat` (builds both 64-bit x64 and 32-bit x32 automatically) or manually:
 ```bat
-cargo build --release -p vpkedit-core -p vpkedit-cli -p vpkedit-gui
-cargo build --release -p tsedit-installer
+REM 64-bit (x64) inside vcvarsall.bat amd64:
+cargo build --release --target x86_64-pc-windows-msvc -p vpkedit-core -p vpkedit-cli -p vpkedit-gui
+cargo build --release --target x86_64-pc-windows-msvc -p tsedit-installer
+
+REM 32-bit (x32) inside vcvarsall.bat x64_x86:
+cargo build --release --target i686-pc-windows-msvc -p vpkedit-core -p vpkedit-cli -p vpkedit-gui
+cargo build --release --target i686-pc-windows-msvc -p tsedit-installer
 ```
 
-### Linux (x86_64 — X11 / Wayland)
+### Linux (64-bit & 32-bit — X11 / Wayland)
 **Requirements (Debian/Ubuntu):**
 ```bash
 sudo apt install build-essential g++ pkg-config libasound2-dev libx11-dev libxkbcommon-dev libwayland-dev libgtk-3-dev
@@ -194,15 +207,14 @@ Run `./BUILD_LINUX.sh` or:
 cargo build --release -p vpkedit-core -p vpkedit-cli -p vpkedit-gui
 ```
 
-Compiled binaries are output to `target/release/`.
+Compiled binaries are output to `target/<target>/release/` (or `target/release/`).
 
 ---
 
-## Credits & Acknowledgements
+## Licensing & Clean-Room Credits
 
-TSedit stands on the shoulders of the Source Engine modding community:
-- **[VPKEdit](https://github.com/craftablescience/VPKEdit)** (*craftablescience*) — Core VPK architecture reference and inspiration for TSedit as a feature-expanded successor
-- **Crowbar** (*ZeqMacaw*) & **SourceIO** (*REDxEYE*) — StudioMDL, VVD, VTX, and physics format references
-- **VTFLib** (*Neil "Jed" Jedrzejewski & Ryan "Nemesis" Gregg*) & **VTFEdit Reloaded** (*Sky-rym, misyltoad, IAmKnotMax*) — VTF texture flags, formats, and normal map generation references
-- **VIDE** (*Riintouge*) & **BSPSource** (*ata4*) — Source package and BSP references
-- **Blender Workbench** (*Blender Foundation*) & **Valve Source SDK** — MatCap/Cavity shading and Studio/VGUI engine references
+TSedit is released under the **MIT License** ([LICENSE](LICENSE)). All Rust, C++17, and WGSL modules are clean-room implementations written from binary format specifications, with MIT third-party notices preserved in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+Special thanks to the Source Engine modding community projects whose format documentation and workflows inspired TSedit:
+- **[VPKEdit](https://github.com/craftablescience/VPKEdit)** (*craftablescience*, MIT License) — Core VPK architecture reference and inspiration for TSedit
+- **Source Particle Editor** (*nbc66*, MIT), **Soundcraft** (MIT), **SourceIO** (*REDxEYE*, MIT), **Photocraft**, **Crowbar** (*ZeqMacaw*), **VTFLib** / **VTFEdit Reloaded**, **VIDE**, and **BSPSource** (*ata4*) — Format specifications & workflow references

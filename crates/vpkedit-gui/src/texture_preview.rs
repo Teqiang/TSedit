@@ -960,7 +960,7 @@ impl TexturePreview {
             return;
         }
 
-        if self.is_standard_image && matches!(self.panel_mode, TexPanelMode::Studio | TexPanelMode::Editor) {
+        if self.is_standard_image && matches!(self.panel_mode, TexPanelMode::Info | TexPanelMode::Studio | TexPanelMode::Editor) {
             self.panel_mode = TexPanelMode::Properties;
         }
 
@@ -1003,17 +1003,17 @@ impl TexturePreview {
                 {
                     self.panel_mode = TexPanelMode::Properties;
                 }
-                if ui
-                    .add(segment_button(
-                        s.vtf_info_btn,
-                        self.panel_mode == TexPanelMode::Info,
-                        dark,
-                    ))
-                    .clicked()
-                {
-                    self.panel_mode = TexPanelMode::Info;
-                }
                 if !self.is_standard_image {
+                    if ui
+                        .add(segment_button(
+                            s.vtf_info_btn,
+                            self.panel_mode == TexPanelMode::Info,
+                            dark,
+                        ))
+                        .clicked()
+                    {
+                        self.panel_mode = TexPanelMode::Info;
+                    }
                     if ui
                         .add(segment_button(s.vtf_config_tab, self.panel_mode == TexPanelMode::Studio, dark))
                         .clicked()
@@ -1124,7 +1124,7 @@ impl TexturePreview {
                         );
                     });
                 });
-        } else if show_overlay && self.panel_mode == TexPanelMode::Info {
+        } else if show_overlay && !self.is_standard_image && self.panel_mode == TexPanelMode::Info {
             egui::SidePanel::right("texture_info_panel")
                 .resizable(true)
                 .default_width(320.0)

@@ -1,6 +1,6 @@
 use crate::i18n::tr;
 use crate::options::AppOptions;
-use crate::theme::{accent_button, discord_button, ruled_button, text_muted, HL_ACCENT, HL_COOL};
+use crate::theme::{accent_button, discord_button, ruled_button, text_muted, HL_COOL};
 use eframe::egui::{self, ColorImage, TextureHandle, TextureOptions};
 use std::path::PathBuf;
 use vpkedit_core::{CompressionType, EntryOptions, PackFileKind, VPK_DEFAULT_CHUNK_SIZE, VPK_MAX_PRELOAD_BYTES};
@@ -8,6 +8,7 @@ use vpkedit_core::{CompressionType, EntryOptions, PackFileKind, VPK_DEFAULT_CHUN
 pub const URL_DISCORD: &str = "https://discord.com/invite/vTC7KCt3BD";
 pub const URL_KOFI: &str = "https://ko-fi.com/teqiang";
 pub const URL_PAYPAL: &str = "https://paypal.me/TeqiangTest";
+pub const URL_GITHUB: &str = "https://github.com/Teqiang/TSedit";
 
 #[derive(Debug, Clone)]
 pub struct PackFileDialogOptions {
@@ -193,46 +194,6 @@ pub enum DialogOutcome {
     CheckForUpdates,
 }
 
-const CREDITS_GROUPS: &[(&str, &[(&str, &str, Option<&str>)], Option<&str>)] = &[
-    (
-        "1. Exploración VPK y archivos Source",
-        &[
-            ("VPKEdit", "craftablescience", Some("https://github.com/craftablescience/VPKEdit")),
-            ("Crowbar", "ZeqMacaw", Some("https://steamcommunity.com/groups/CrowbarTool/")),
-            ("VIDE – Package Viewer", "Riintouge", None),
-        ],
-        None,
-    ),
-    (
-        "2. Texturas y materiales VTF / VMT",
-        &[
-            ("VTFLib", "Neil «Jed» Jedrzejewski y Ryan «Nemesis» Gregg", None),
-            ("VTFEdit Reloaded", "Sky-rym, misyltoad e IAmKnotMax", None),
-            ("VIDE – VTF Editor", "Riintouge", None),
-        ],
-        None,
-    ),
-    (
-        "3. Modelos 3D, render y animaciones",
-        &[
-            ("Blender Workbench (shaders 3D)", "Blender Foundation", Some("https://www.blender.org/")),
-            ("Crowbar", "ZeqMacaw", Some("https://steamcommunity.com/groups/CrowbarTool/")),
-            ("SourceIO", "REDxEYE", None),
-            ("StudioMDL / Source SDK", "Valve", None),
-        ],
-        None,
-    ),
-    (
-        "4. Mapas BSP, VMF y compilación",
-        &[
-            ("BSPSource", "ata4", None),
-            ("VIDE", "Riintouge", None),
-            ("Source SDK (VBSP / VVIS / VRAD)", "Valve", None),
-        ],
-        None,
-    ),
-];
-
 pub fn render_dialogs(
     ctx: &egui::Context,
     state: &mut DialogsState,
@@ -249,8 +210,9 @@ pub fn render_dialogs(
         egui::Window::new(s.dlg_about_title)
             .open(&mut open)
             .collapsible(false)
-            .resizable(true)
-            .default_size([560.0, 560.0])
+            .resizable(false)
+            .min_width(540.0)
+            .max_width(540.0)
             .show(ctx, |ui| {
                 if let Some(ref banner_tex) = state.banner_texture {
                     let bw = ui.available_width().max(260.0);
@@ -299,84 +261,13 @@ pub fn render_dialogs(
                 });
                 ui.add_space(6.0);
                 ui.separator();
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical().max_height(265.0).show(ui, |ui| {
-                    crate::theme::well_frame(dark).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(s.about_features_title)
-                                .strong()
-                                .size(12.5)
-                                .color(HL_COOL),
-                        );
-                        ui.add_space(4.0);
-                        for line in s.about_features_list {
-                            ui.label(
-                                egui::RichText::new(*line)
-                                    .size(11.8)
-                                    .color(crate::theme::text_secondary(dark)),
-                            );
-                        }
-                    });
-                    ui.add_space(8.0);
-                    crate::theme::well_frame(dark).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                        ui.label(
-                            egui::RichText::new(s.about_credits_title)
-                                .strong()
-                                .size(13.0)
-                                .color(HL_ACCENT),
-                        );
-                        ui.add_space(2.0);
-                        ui.label(
-                            egui::RichText::new(s.about_credits_intro)
-                                .size(11.5)
-                                .color(crate::theme::text_secondary(dark)),
-                        );
-                        ui.add_space(6.0);
-                        for (group_title, items, note) in CREDITS_GROUPS {
-                            ui.label(
-                                egui::RichText::new(*group_title)
-                                    .strong()
-                                    .size(12.0)
-                                    .color(crate::theme::text_primary(dark)),
-                            );
-                            egui::Grid::new(ui.id().with(*group_title))
-                                .num_columns(2)
-                                .spacing([12.0, 3.0])
-                                .show(ui, |ui| {
-                                    for (tool, author, url) in *items {
-                                        if let Some(u) = url {
-                                            ui.hyperlink_to(
-                                                egui::RichText::new(*tool).strong().size(11.5),
-                                                *u,
-                                            );
-                                        } else {
-                                            ui.label(
-                                                egui::RichText::new(*tool)
-                                                    .strong()
-                                                    .size(11.5)
-                                                    .color(HL_COOL),
-                                            );
-                                        }
-                                        ui.label(
-                                            egui::RichText::new(*author)
-                                                .size(11.5)
-                                                .color(crate::theme::text_secondary(dark)),
-                                        );
-                                        ui.end_row();
-                                    }
-                                });
-                            if let Some(n) = note {
-                                ui.label(
-                                    egui::RichText::new(*n)
-                                        .italics()
-                                        .size(11.0)
-                                        .color(crate::theme::text_muted(dark)),
-                                );
-                            }
-                            ui.add_space(6.0);
-                        }
-                    });
-                });
+                ui.add_space(6.0);
+                let gh_w = ui.available_width();
+                if ui.add_sized([gh_w, 32.0], accent_button(s.about_github_btn)).clicked() {
+                    if open::that(URL_GITHUB).is_err() {
+                        ctx.open_url(egui::OpenUrl::new_tab(URL_GITHUB));
+                    }
+                }
             });
         if !open {
             state.show_about = false;

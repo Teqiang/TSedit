@@ -20,6 +20,7 @@ pub enum DiscordRpcStatus {
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct PresenceState {
     enabled: bool,
+    passive_identity: bool,
     client_id: String,
     details: String,
     state: String,
@@ -28,39 +29,48 @@ struct PresenceState {
 pub struct DiscordRpcClient {
     tx: Sender<PresenceState>,
     status: Arc<Mutex<DiscordRpcStatus>>,
+    username: Arc<Mutex<Option<String>>>,
 }
 
 impl DiscordRpcClient {
-    pub fn start(enabled: bool, client_id: String) -> Self {
+    pub fn start(enabled: bool, passive_identity: bool, client_id: String) -> Self {
         let (tx, rx) = mpsc::channel::<PresenceState>();
-        let initial_status = if enabled {
+        let initial_status = if enabled || passive_identity {
             DiscordRpcStatus::WaitingForDiscord
         } else {
             DiscordRpcStatus::Disabled
         };
         let status = Arc::new(Mutex::new(initial_status));
+        let username = Arc::new(Mutex::new(None));
         let status_bg = Arc::clone(&status);
+        let username_bg = Arc::clone(&username);
 
         let initial = PresenceState {
             enabled,
+            passive_identity,
             client_id: normalize_client_id(&client_id),
             details: "Analizando o editando el archivo:".to_string(),
             state: "En el menú de inicio".to_string(),
         };
         let _ = tx.send(initial);
 
-        std::thread::spawn(move || worker_loop(rx, status_bg));
+        std::thread::spawn(move || worker_loop(rx, status_bg, username_bg));
 
-        Self { tx, status }
+        Self { tx, status, username }
     }
 
-    pub fn update(&self, enabled: bool, client_id: &str, details: &str, state: &str) {
+    pub fn update(&self, enabled: bool, passive_identity: bool, client_id: &str, details: &str, state: &str) {
         let _ = self.tx.send(PresenceState {
             enabled,
+            passive_identity,
             client_id: normalize_client_id(client_id),
             details: details.to_string(),
             state: state.to_string(),
         });
+    }
+
+    pub fn connected_username(&self) -> Option<String> {
+        self.username.lock().ok().and_then(|u| u.clone())
     }
 
     pub fn status(&self) -> DiscordRpcStatus {
@@ -377,7 +387,11 @@ fn read_ipc_frame_timeout(pipe: &mut IpcStream, timeout: Duration) -> Result<(u3
     Ok((op, body))
 }
 
-fn worker_loop(rx: Receiver<PresenceState>, status: Arc<Mutex<DiscordRpcStatus>>) {
+fn worker_loop(
+    rx: Receiver<PresenceState>,
+    status: Arc<Mutex<DiscordRpcStatus>>,
+    username_slot: Arc<Mutex<Option<String>>>,
+) {
     let mut current = match rx.recv() {
         Ok(s) => s,
         Err(_) => return,
@@ -390,6 +404,7 @@ fn worker_loop(rx: Receiver<PresenceState>, status: Arc<Mutex<DiscordRpcStatus>>
     let mut pipe: Option<(File, String)> = None;
     let mut connected_client_id = String::new();
     let mut dirty = true;
+    let mut was_publishing_activity = false;
     let mut nonce: u64 = 1;
 
     loop {
@@ -400,17 +415,23 @@ fn worker_loop(rx: Receiver<PresenceState>, status: Arc<Mutex<DiscordRpcStatus>>
             }
         }
 
-        if !current.enabled {
+        if !current.enabled && !current.passive_identity {
             if let Some((mut p, _)) = pipe.take() {
-                let clear = json!({
-                    "cmd": "SET_ACTIVITY",
-                    "args": { "pid": pid },
-                    "nonce": format!("tsedit-clear-{nonce}"),
-                });
-                nonce = nonce.wrapping_add(1);
-                let _ = p.write_all(&encode_ipc_frame(1, &clear));
+                if was_publishing_activity {
+                    let clear = json!({
+                        "cmd": "SET_ACTIVITY",
+                        "args": { "pid": pid },
+                        "nonce": format!("tsedit-clear-{nonce}"),
+                    });
+                    nonce = nonce.wrapping_add(1);
+                    let _ = p.write_all(&encode_ipc_frame(1, &clear));
+                }
             }
+            was_publishing_activity = false;
             connected_client_id.clear();
+            if let Ok(mut g) = username_slot.lock() {
+                *g = None;
+            }
             set_status(&status, DiscordRpcStatus::Disabled);
             match rx.recv() {
                 Ok(next) => {
@@ -431,6 +452,9 @@ fn worker_loop(rx: Receiver<PresenceState>, status: Arc<Mutex<DiscordRpcStatus>>
                 ConnectResult::Ready(new_pipe, user) => {
                     connected_client_id = current.client_id.clone();
                     dirty = true;
+                    if let Ok(mut g) = username_slot.lock() {
+                        *g = Some(user.clone());
+                    }
                     set_status(&status, DiscordRpcStatus::Connected(user.clone()));
                     pipe = Some((new_pipe, user));
                 }
@@ -445,31 +469,50 @@ fn worker_loop(rx: Receiver<PresenceState>, status: Arc<Mutex<DiscordRpcStatus>>
 
         if dirty {
             if let Some((ref mut p, ref user)) = pipe {
-                let payload = build_set_activity_payload(
-                    pid,
-                    start_epoch,
-                    &current.details,
-                    &current.state,
-                    nonce,
-                );
-                nonce = nonce.wrapping_add(1);
-                let frame = encode_ipc_frame(1, &payload);
-                if p.write_all(&frame).is_ok() {
-                    if let Ok((op, body)) = read_ipc_frame_timeout(p, Duration::from_millis(1200)) {
-                        if let Err(err) = parse_ipc_handshake_reply(op, &body) {
-                            set_status(&status, DiscordRpcStatus::InvalidClientId(err));
-                            pipe = None;
+                if current.enabled {
+                    let payload = build_set_activity_payload(
+                        pid,
+                        start_epoch,
+                        &current.details,
+                        &current.state,
+                        nonce,
+                    );
+                    nonce = nonce.wrapping_add(1);
+                    let frame = encode_ipc_frame(1, &payload);
+                    if p.write_all(&frame).is_ok() {
+                        if let Ok((op, body)) = read_ipc_frame_timeout(p, Duration::from_millis(1200)) {
+                            if let Err(err) = parse_ipc_handshake_reply(op, &body) {
+                                set_status(&status, DiscordRpcStatus::InvalidClientId(err));
+                                pipe = None;
+                            } else {
+                                dirty = false;
+                                was_publishing_activity = true;
+                                set_status(&status, DiscordRpcStatus::Connected(user.clone()));
+                            }
                         } else {
-                            dirty = false;
-                            set_status(&status, DiscordRpcStatus::Connected(user.clone()));
+                            pipe = None;
+                            set_status(&status, DiscordRpcStatus::WaitingForDiscord);
                         }
                     } else {
                         pipe = None;
                         set_status(&status, DiscordRpcStatus::WaitingForDiscord);
                     }
                 } else {
-                    pipe = None;
-                    set_status(&status, DiscordRpcStatus::WaitingForDiscord);
+                    // Passive mode: Discord Rich Presence is off, clear activity if previously published,
+                    // while keeping only the consented Discord display username cached for live activity.
+                    if was_publishing_activity {
+                        let clear = json!({
+                            "cmd": "SET_ACTIVITY",
+                            "args": { "pid": pid },
+                            "nonce": format!("tsedit-clear-{nonce}"),
+                        });
+                        nonce = nonce.wrapping_add(1);
+                        let _ = p.write_all(&encode_ipc_frame(1, &clear));
+                        let _ = read_ipc_frame_timeout(p, Duration::from_millis(600));
+                        was_publishing_activity = false;
+                    }
+                    dirty = false;
+                    set_status(&status, DiscordRpcStatus::Connected(user.clone()));
                 }
             }
         }

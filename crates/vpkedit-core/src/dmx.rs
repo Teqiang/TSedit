@@ -558,6 +558,47 @@ mod tests {
     }
 
     #[test]
+    fn pcf_raw_parse_edit_and_serialize_roundtrip() {
+        let mut doc = DmxRawDocument::new_empty_pcf(4, 2);
+        let root_idx = doc.elements.len();
+        doc.elements.push(DmxRawElem {
+            type_name: "DmElement".into(),
+            name: "root".into(),
+            uuid: [1u8; 16],
+            attributes: vec![DmxRawAttr {
+                name: "particleSystemDefinitions".into(),
+                value: DmxVal::Array(1, vec![DmxVal::Element(Some(1))]),
+            }],
+        });
+        let _ = root_idx;
+        doc.elements.push(DmxRawElem {
+            type_name: "DmeParticleSystemDefinition".into(),
+            name: "test_flame".into(),
+            uuid: [2u8; 16],
+            attributes: vec![
+                DmxRawAttr { name: "max_particles".into(), value: DmxVal::Int(120) },
+                DmxRawAttr { name: "radius".into(), value: DmxVal::Float(14.5) },
+                DmxRawAttr { name: "color".into(), value: DmxVal::Color([255, 140, 40, 255]) },
+                DmxRawAttr { name: "material".into(), value: DmxVal::String("particle/fire.vmt".into()) },
+            ],
+        });
+        let bytes = doc.serialize_pcf(4, 2).expect("serialize pcf 4 2");
+        let parsed = DmxRawDocument::parse(&bytes).expect("roundtrip parse");
+        assert_eq!(parsed.encoding_version, 4);
+        assert_eq!(parsed.format_version, 2);
+        assert_eq!(parsed.elements.len(), 2);
+        assert_eq!(parsed.elements[1].name, "test_flame");
+        assert_eq!(parsed.elements[1].get_float("radius"), Some(14.5));
+        assert_eq!(parsed.elements[1].get_color("color"), Some([255, 140, 40, 255]));
+        // Also test TF2 / HL2 legacy encoding 2 format pcf 1
+        let bytes_v2 = parsed.serialize_pcf(2, 1).expect("serialize pcf 2 1");
+        let parsed_v2 = DmxRawDocument::parse(&bytes_v2).expect("roundtrip v2");
+        assert_eq!(parsed_v2.encoding_version, 2);
+        assert_eq!(parsed_v2.format_version, 1);
+        assert_eq!(parsed_v2.elements[1].get_int("max_particles"), Some(120));
+    }
+
+    #[test]
     fn parses_real_l4d2_spitter_fx_pcf_if_present() {
         let vpk_path = std::path::Path::new(
             r"C:\Program Files (x86)\Steam\steamapps\common\Left 4 Dead 2\left4dead2\addons\workshop\2905300885.vpk",
@@ -571,6 +612,596 @@ mod tests {
             assert_eq!(doc.encoding_version, 4);
             assert_eq!(doc.format_type, "pcf");
             assert_eq!(doc.elements.len(), 564);
+            let raw = DmxRawDocument::parse(&pcf_bytes).expect("raw spitter_fx.pcf");
+            assert_eq!(raw.elements.len(), 564);
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub enum DmxVal {
+    Element(Option<usize>),
+    ExternalStub(String),
+    Int(i32),
+    Float(f32),
+    Bool(bool),
+    String(String),
+    Binary(Vec<u8>),
+    TimeOrObj(i32, Vec<u8>),
+    Color([u8; 4]),
+    Vec2([f32; 2]),
+    Vec3([f32; 3]),
+    Vec4([f32; 4]),
+    QAngle([f32; 3]),
+    Quat([f32; 4]),
+    Matrix([f32; 16]),
+    Uint64(u64),
+    Uint8(u8),
+    /// `(base_type_id 1..=16, items)`
+    Array(u8, Vec<DmxVal>),
+}
+
+impl DmxVal {
+    pub fn type_id(&self, enc_ver: u32) -> u8 {
+        let base = match self {
+            DmxVal::Element(_) | DmxVal::ExternalStub(_) => 1,
+            DmxVal::Int(_) => 2,
+            DmxVal::Float(_) => 3,
+            DmxVal::Bool(_) => 4,
+            DmxVal::String(_) => 5,
+            DmxVal::Binary(_) => 6,
+            DmxVal::TimeOrObj(_, _) => 7,
+            DmxVal::Color(_) => 8,
+            DmxVal::Vec2(_) => 9,
+            DmxVal::Vec3(_) => 10,
+            DmxVal::Vec4(_) => 11,
+            DmxVal::QAngle(_) => 12,
+            DmxVal::Quat(_) => 13,
+            DmxVal::Matrix(_) => 14,
+            DmxVal::Uint64(_) => 15,
+            DmxVal::Uint8(_) => 16,
+            DmxVal::Array(base_id, _) => {
+                return if enc_ver >= 9 {
+                    base_id.saturating_add(32)
+                } else {
+                    base_id.saturating_add(14)
+                };
+            }
+        };
+        base
+    }
+
+    pub fn type_label(&self) -> &'static str {
+        match self {
+            DmxVal::Element(_) | DmxVal::ExternalStub(_) => "element",
+            DmxVal::Int(_) => "int",
+            DmxVal::Float(_) => "float",
+            DmxVal::Bool(_) => "bool",
+            DmxVal::String(_) => "string",
+            DmxVal::Binary(_) => "binary",
+            DmxVal::TimeOrObj(_, _) => "time",
+            DmxVal::Color(_) => "color",
+            DmxVal::Vec2(_) => "vec2",
+            DmxVal::Vec3(_) => "vec3",
+            DmxVal::Vec4(_) => "vec4",
+            DmxVal::QAngle(_) => "qangle",
+            DmxVal::Quat(_) => "quat",
+            DmxVal::Matrix(_) => "matrix",
+            DmxVal::Uint64(_) => "uint64",
+            DmxVal::Uint8(_) => "uint8",
+            DmxVal::Array(b, _) => match b {
+                1 => "element[]",
+                2 => "int[]",
+                3 => "float[]",
+                4 => "bool[]",
+                5 => "string[]",
+                _ => "array[]",
+            },
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DmxRawAttr {
+    pub name: String,
+    pub value: DmxVal,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct DmxRawElem {
+    pub type_name: String,
+    pub name: String,
+    pub uuid: [u8; 16],
+    pub attributes: Vec<DmxRawAttr>,
+}
+
+impl DmxRawElem {
+    pub fn find(&self, name: &str) -> Option<&DmxRawAttr> {
+        self.attributes.iter().find(|a| a.name.eq_ignore_ascii_case(name))
+    }
+
+    pub fn set(&mut self, name: &str, value: DmxVal) {
+        if let Some(a) = self.attributes.iter_mut().find(|a| a.name.eq_ignore_ascii_case(name)) {
+            a.value = value;
+        } else {
+            self.attributes.push(DmxRawAttr {
+                name: name.to_string(),
+                value,
+            });
+        }
+    }
+
+    pub fn get_int(&self, name: &str) -> Option<i32> {
+        match &self.find(name)?.value {
+            DmxVal::Int(v) => Some(*v),
+            DmxVal::Float(v) => Some(*v as i32),
+            DmxVal::Bool(b) => Some(i32::from(*b)),
+            _ => None,
+        }
+    }
+
+    pub fn get_float(&self, name: &str) -> Option<f32> {
+        match &self.find(name)?.value {
+            DmxVal::Float(v) => Some(*v),
+            DmxVal::Int(v) => Some(*v as f32),
+            _ => None,
+        }
+    }
+
+    pub fn get_bool(&self, name: &str) -> Option<bool> {
+        match &self.find(name)?.value {
+            DmxVal::Bool(b) => Some(*b),
+            DmxVal::Int(v) => Some(*v != 0),
+            _ => None,
+        }
+    }
+
+    pub fn get_str(&self, name: &str) -> Option<&str> {
+        match &self.find(name)?.value {
+            DmxVal::String(s) => Some(s.as_str()),
+            _ => None,
+        }
+    }
+
+    pub fn get_color(&self, name: &str) -> Option<[u8; 4]> {
+        match &self.find(name)?.value {
+            DmxVal::Color(c) => Some(*c),
+            _ => None,
+        }
+    }
+
+    pub fn get_vec3(&self, name: &str) -> Option<[f32; 3]> {
+        match &self.find(name)?.value {
+            DmxVal::Vec3(v) | DmxVal::QAngle(v) => Some(*v),
+            DmxVal::Vec4(v) => Some([v[0], v[1], v[2]]),
+            _ => None,
+        }
+    }
+
+    pub fn get_elem_array(&self, name: &str) -> Vec<usize> {
+        match self.find(name).map(|a| &a.value) {
+            Some(DmxVal::Array(1, items)) => items
+                .iter()
+                .filter_map(|v| match v {
+                    DmxVal::Element(Some(idx)) => Some(*idx),
+                    _ => None,
+                })
+                .collect(),
+            _ => Vec::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct DmxRawDocument {
+    pub encoding: String,
+    pub encoding_version: u32,
+    pub format_type: String,
+    pub format_version: u32,
+    pub elements: Vec<DmxRawElem>,
+}
+
+impl DmxRawDocument {
+    pub fn new_empty_pcf(encoding_version: u32, format_version: u32) -> Self {
+        Self {
+            encoding: "binary".into(),
+            encoding_version,
+            format_type: "pcf".into(),
+            format_version,
+            elements: Vec::new(),
+        }
+    }
+
+    pub fn parse(bytes: &[u8]) -> Result<Self> {
+        let nl = bytes
+            .iter()
+            .position(|&b| b == b'\n')
+            .ok_or_else(|| VpkError::InvalidFormat("Invalid DMX header".into()))?;
+        let header = std::str::from_utf8(&bytes[..nl]).unwrap_or("").trim();
+        if !header.starts_with("<!-- dmx encoding ") {
+            return Err(VpkError::InvalidFormat("Missing DMX encoding header".into()));
+        }
+        let parts: Vec<&str> = header.split_whitespace().collect();
+        let encoding = parts.get(3).copied().unwrap_or("binary").to_string();
+        let encoding_version: u32 = parts.get(4).and_then(|s| s.parse().ok()).unwrap_or(4);
+        let format_type = parts.get(6).copied().unwrap_or("pcf").to_string();
+        let format_version: u32 = parts.get(7).and_then(|s| s.parse().ok()).unwrap_or(2);
+        if !encoding.eq_ignore_ascii_case("binary") {
+            return Err(VpkError::InvalidFormat("Expected binary DMX/PCF stream".into()));
+        }
+
+        let bin_start = if bytes.get(nl + 1) == Some(&0) {
+            &bytes[nl + 2..]
+        } else {
+            &bytes[nl + 1..]
+        };
+        let mut cur = Cursor::new(bin_start);
+        let enc_ver = encoding_version;
+
+        if enc_ver >= 9 {
+            let prefix_cnt = cur.read_i32::<LittleEndian>().unwrap_or(0);
+            if prefix_cnt < 0 || prefix_cnt as usize > 4096 {
+                return Err(VpkError::InvalidFormat("Invalid DMX binary 9 prefix count".into()));
+            }
+            for _ in 0..prefix_cnt {
+                let ac = cur.read_i32::<LittleEndian>().unwrap_or(0);
+                if ac < 0 || ac as usize > MAX_DMX_ATTRS_PER_ELEM {
+                    return Err(VpkError::InvalidFormat("Invalid DMX prefix attribute count".into()));
+                }
+                for _ in 0..ac {
+                    let _ = read_cstr(&mut cur)?;
+                    let t = cur.read_u8()?;
+                    let _ = read_raw_dmx_val(&mut cur, t, &[], enc_ver, false)?;
+                }
+            }
+        }
+
+        let str_count: usize = if enc_ver <= 1 {
+            0
+        } else if enc_ver <= 3 {
+            cur.read_u16::<LittleEndian>().unwrap_or(0) as usize
+        } else {
+            let raw = cur.read_i32::<LittleEndian>().unwrap_or(0);
+            if raw < 0 || raw as usize > MAX_DMX_STRINGS || raw as usize > remaining(&cur) {
+                return Err(VpkError::InvalidFormat("Invalid DMX string table count".into()));
+            }
+            raw as usize
+        };
+        let mut strings = Vec::with_capacity(str_count.min(4096));
+        for _ in 0..str_count {
+            strings.push(read_cstr(&mut cur)?);
+        }
+
+        let elem_count_i32 = cur.read_i32::<LittleEndian>().unwrap_or(0);
+        if elem_count_i32 < 0
+            || elem_count_i32 as usize > MAX_DMX_ELEMENTS
+            || (elem_count_i32 as usize).saturating_mul(18) > remaining(&cur)
+        {
+            return Err(VpkError::InvalidFormat("Invalid DMX element count".into()));
+        }
+        let elem_count = elem_count_i32 as usize;
+        let mut elements = Vec::with_capacity(elem_count.min(4096));
+        for _ in 0..elem_count {
+            let type_name = read_dict_or_cstr(&mut cur, &strings, enc_ver, false)?;
+            let name = read_dict_or_cstr(&mut cur, &strings, enc_ver, enc_ver < 4)?;
+            let mut uuid = [0u8; 16];
+            if std::io::Read::read_exact(&mut cur, &mut uuid).is_err() {
+                break;
+            }
+            elements.push(DmxRawElem {
+                type_name,
+                name,
+                uuid,
+                attributes: Vec::new(),
+            });
+        }
+
+        for elem in &mut elements {
+            if remaining(&cur) < 4 {
+                break;
+            }
+            let attr_count_i32 = match cur.read_i32::<LittleEndian>() {
+                Ok(n) => n,
+                Err(_) => break,
+            };
+            if attr_count_i32 < 0 || attr_count_i32 as usize > MAX_DMX_ATTRS_PER_ELEM {
+                return Err(VpkError::InvalidFormat("Invalid DMX attribute count".into()));
+            }
+            let attr_count = attr_count_i32 as usize;
+            if attr_count.saturating_mul(3) > remaining(&cur) {
+                return Err(VpkError::InvalidFormat("Truncated DMX attribute table".into()));
+            }
+            elem.attributes.reserve(attr_count.min(64));
+            for _ in 0..attr_count {
+                if remaining(&cur) < 2 {
+                    break;
+                }
+                let attr_name = read_dict_or_cstr(&mut cur, &strings, enc_ver, false)?;
+                let type_id = cur.read_u8()?;
+                let val = read_raw_dmx_val(&mut cur, type_id, &strings, enc_ver, false)?;
+                elem.attributes.push(DmxRawAttr {
+                    name: attr_name,
+                    value: val,
+                });
+            }
+        }
+
+        Ok(Self {
+            encoding,
+            encoding_version,
+            format_type,
+            format_version,
+            elements,
+        })
+    }
+
+    pub fn serialize_pcf(&self, enc_ver: u32, pcf_ver: u32) -> Result<Vec<u8>> {
+        let mut names: Vec<String> = Vec::new();
+        let mut name_map = std::collections::HashMap::<String, usize>::new();
+        let mut add_name = |s: &str| {
+            if !name_map.contains_key(s) {
+                let idx = names.len();
+                names.push(s.to_string());
+                name_map.insert(s.to_string(), idx);
+            }
+        };
+
+        for elem in &self.elements {
+            add_name(&elem.type_name);
+            if enc_ver >= 4 {
+                add_name(&elem.name);
+            }
+            for attr in &elem.attributes {
+                if matches!(attr.value, DmxVal::TimeOrObj(_, _))
+                    || matches!(&attr.value, DmxVal::Array(7, _))
+                {
+                    continue;
+                }
+                add_name(&attr.name);
+                if enc_ver >= 4 {
+                    if let DmxVal::String(ref sv) = attr.value {
+                        add_name(sv);
+                    }
+                }
+            }
+        }
+
+        if enc_ver >= 2 && enc_ver < 5 && names.len() > u16::MAX as usize {
+            return Err(VpkError::InvalidFormat("Too many strings for DMX binary <= 4".into()));
+        }
+
+        let mut out = Vec::with_capacity(8192);
+        let header = format!("<!-- dmx encoding binary {enc_ver} format pcf {pcf_ver} -->\n\0");
+        out.extend_from_slice(header.as_bytes());
+
+        if enc_ver >= 2 {
+            if enc_ver >= 4 {
+                out.extend_from_slice(&(names.len() as i32).to_le_bytes());
+            } else {
+                out.extend_from_slice(&(names.len() as u16).to_le_bytes());
+            }
+            for n in &names {
+                out.extend_from_slice(n.as_bytes());
+                out.push(0);
+            }
+        }
+
+        let write_name = |buf: &mut Vec<u8>, s: &str| {
+            if enc_ver < 2 {
+                buf.extend_from_slice(s.as_bytes());
+                buf.push(0);
+            } else if enc_ver < 5 {
+                let idx = name_map.get(s).copied().unwrap_or(0) as u16;
+                buf.extend_from_slice(&idx.to_le_bytes());
+            } else {
+                let idx = name_map.get(s).copied().unwrap_or(0) as i32;
+                buf.extend_from_slice(&idx.to_le_bytes());
+            }
+        };
+
+        out.extend_from_slice(&(self.elements.len() as i32).to_le_bytes());
+        for elem in &self.elements {
+            write_name(&mut out, &elem.type_name);
+            if enc_ver >= 4 {
+                write_name(&mut out, &elem.name);
+            } else {
+                out.extend_from_slice(elem.name.as_bytes());
+                out.push(0);
+            }
+            out.extend_from_slice(&elem.uuid);
+        }
+
+        for elem in &self.elements {
+            let valid_attrs: Vec<&DmxRawAttr> = elem
+                .attributes
+                .iter()
+                .filter(|a| {
+                    !matches!(a.value, DmxVal::TimeOrObj(_, _))
+                        && !matches!(a.value, DmxVal::Array(7, _))
+                })
+                .collect();
+            out.extend_from_slice(&(valid_attrs.len() as i32).to_le_bytes());
+            for attr in valid_attrs {
+                write_name(&mut out, &attr.name);
+                out.push(attr.value.type_id(enc_ver));
+                write_raw_dmx_val(&mut out, &attr.value, enc_ver, false, &name_map);
+            }
+        }
+
+        Ok(out)
+    }
+}
+
+fn read_raw_dmx_val(
+    cur: &mut Cursor<&[u8]>,
+    type_id: u8,
+    strings: &[String],
+    enc_ver: u32,
+    in_array: bool,
+) -> Result<DmxVal> {
+    let (base_id, is_array) = if enc_ver >= 9 {
+        scalar_type_id_v9(type_id)
+            .ok_or_else(|| VpkError::InvalidFormat(format!("Unsupported DMX v9 type {type_id}")))?
+    } else {
+        (
+            scalar_type_id_v1_to_v8(type_id)
+                .ok_or_else(|| VpkError::InvalidFormat(format!("Unsupported DMX type {type_id}")))?,
+            type_id >= 15,
+        )
+    };
+
+    if is_array && !in_array {
+        let count_i32 = cur.read_i32::<LittleEndian>()?;
+        if count_i32 < 0 || count_i32 as usize > MAX_DMX_ARRAY_ITEMS || count_i32 as usize > remaining(cur) {
+            return Err(VpkError::InvalidFormat("Invalid DMX array count".into()));
+        }
+        let count = count_i32 as usize;
+        let mut items = Vec::with_capacity(count.min(256));
+        for _ in 0..count {
+            items.push(read_raw_dmx_val(cur, base_id, strings, enc_ver, true)?);
+        }
+        return Ok(DmxVal::Array(base_id, items));
+    }
+
+    match base_id {
+        1 => {
+            let idx = cur.read_i32::<LittleEndian>()?;
+            if idx == -1 {
+                Ok(DmxVal::Element(None))
+            } else if idx == -2 {
+                Ok(DmxVal::ExternalStub(read_cstr(cur)?))
+            } else if idx >= 0 {
+                Ok(DmxVal::Element(Some(idx as usize)))
+            } else {
+                Ok(DmxVal::Element(None))
+            }
+        }
+        2 => Ok(DmxVal::Int(cur.read_i32::<LittleEndian>()?)),
+        3 => Ok(DmxVal::Float(cur.read_f32::<LittleEndian>()?)),
+        4 => Ok(DmxVal::Bool(cur.read_u8()? != 0)),
+        5 => Ok(DmxVal::String(read_dict_or_cstr(cur, strings, enc_ver, in_array || enc_ver < 4)?)),
+        6 => {
+            let len_i32 = cur.read_i32::<LittleEndian>()?;
+            if len_i32 < 0 || len_i32 as usize > MAX_DMX_BINARY_BYTES || len_i32 as usize > remaining(cur) {
+                return Err(VpkError::InvalidFormat("Invalid DMX binary length".into()));
+            }
+            let mut b = vec![0u8; len_i32 as usize];
+            std::io::Read::read_exact(cur, &mut b)?;
+            Ok(DmxVal::Binary(b))
+        }
+        7 => {
+            if enc_ver <= 2 {
+                let mut raw16 = vec![0u8; 16.min(remaining(cur))];
+                std::io::Read::read_exact(cur, &mut raw16)?;
+                Ok(DmxVal::TimeOrObj(0, raw16))
+            } else {
+                let t = cur.read_i32::<LittleEndian>()?;
+                Ok(DmxVal::TimeOrObj(t, Vec::new()))
+            }
+        }
+        8 => {
+            let mut rgba = [0u8; 4];
+            std::io::Read::read_exact(cur, &mut rgba)?;
+            Ok(DmxVal::Color(rgba))
+        }
+        9 => Ok(DmxVal::Vec2([cur.read_f32::<LittleEndian>()?, cur.read_f32::<LittleEndian>()?])),
+        10 => Ok(DmxVal::Vec3([
+            cur.read_f32::<LittleEndian>()?,
+            cur.read_f32::<LittleEndian>()?,
+            cur.read_f32::<LittleEndian>()?,
+        ])),
+        11 => Ok(DmxVal::Vec4([
+            cur.read_f32::<LittleEndian>()?,
+            cur.read_f32::<LittleEndian>()?,
+            cur.read_f32::<LittleEndian>()?,
+            cur.read_f32::<LittleEndian>()?,
+        ])),
+        12 => Ok(DmxVal::QAngle([
+            cur.read_f32::<LittleEndian>()?,
+            cur.read_f32::<LittleEndian>()?,
+            cur.read_f32::<LittleEndian>()?,
+        ])),
+        13 => Ok(DmxVal::Quat([
+            cur.read_f32::<LittleEndian>()?,
+            cur.read_f32::<LittleEndian>()?,
+            cur.read_f32::<LittleEndian>()?,
+            cur.read_f32::<LittleEndian>()?,
+        ])),
+        14 => {
+            let mut m = [0.0f32; 16];
+            for slot in &mut m {
+                *slot = cur.read_f32::<LittleEndian>()?;
+            }
+            Ok(DmxVal::Matrix(m))
+        }
+        15 => Ok(DmxVal::Uint64(cur.read_u64::<LittleEndian>()?)),
+        16 => Ok(DmxVal::Uint8(cur.read_u8()?)),
+        _ => Err(VpkError::InvalidFormat(format!("Unknown DMX base type {base_id}"))),
+    }
+}
+
+fn write_raw_dmx_val(
+    out: &mut Vec<u8>,
+    val: &DmxVal,
+    enc_ver: u32,
+    in_array: bool,
+    name_map: &std::collections::HashMap<String, usize>,
+) {
+    let write_name = |buf: &mut Vec<u8>, s: &str| {
+        if enc_ver < 2 {
+            buf.extend_from_slice(s.as_bytes());
+            buf.push(0);
+        } else if enc_ver < 5 {
+            let idx = name_map.get(s).copied().unwrap_or(0) as u16;
+            buf.extend_from_slice(&idx.to_le_bytes());
+        } else {
+            let idx = name_map.get(s).copied().unwrap_or(0) as i32;
+            buf.extend_from_slice(&idx.to_le_bytes());
+        }
+    };
+
+    match val {
+        DmxVal::Element(Some(idx)) => out.extend_from_slice(&(*idx as i32).to_le_bytes()),
+        DmxVal::Element(None) => out.extend_from_slice(&(-1i32).to_le_bytes()),
+        DmxVal::ExternalStub(guid) => {
+            out.extend_from_slice(&(-2i32).to_le_bytes());
+            out.extend_from_slice(guid.as_bytes());
+            out.push(0);
+        }
+        DmxVal::Int(v) => out.extend_from_slice(&v.to_le_bytes()),
+        DmxVal::Float(v) => out.extend_from_slice(&v.to_le_bytes()),
+        DmxVal::Bool(b) => out.push(u8::from(*b)),
+        DmxVal::String(s) => {
+            if in_array || enc_ver < 4 {
+                out.extend_from_slice(s.as_bytes());
+                out.push(0);
+            } else {
+                write_name(out, s);
+            }
+        }
+        DmxVal::Binary(b) => {
+            out.extend_from_slice(&(b.len() as i32).to_le_bytes());
+            out.extend_from_slice(b);
+        }
+        DmxVal::TimeOrObj(t, raw) => {
+            if !raw.is_empty() {
+                out.extend_from_slice(raw);
+            } else {
+                out.extend_from_slice(&t.to_le_bytes());
+            }
+        }
+        DmxVal::Color(rgba) => out.extend_from_slice(rgba),
+        DmxVal::Vec2(v) => v.iter().for_each(|f| out.extend_from_slice(&f.to_le_bytes())),
+        DmxVal::Vec3(v) | DmxVal::QAngle(v) => v.iter().for_each(|f| out.extend_from_slice(&f.to_le_bytes())),
+        DmxVal::Vec4(v) | DmxVal::Quat(v) => v.iter().for_each(|f| out.extend_from_slice(&f.to_le_bytes())),
+        DmxVal::Matrix(m) => m.iter().for_each(|f| out.extend_from_slice(&f.to_le_bytes())),
+        DmxVal::Uint64(v) => out.extend_from_slice(&v.to_le_bytes()),
+        DmxVal::Uint8(v) => out.push(*v),
+        DmxVal::Array(_, items) => {
+            out.extend_from_slice(&(items.len() as i32).to_le_bytes());
+            for it in items {
+                write_raw_dmx_val(out, it, enc_ver, true, name_map);
+            }
         }
     }
 }

@@ -163,7 +163,8 @@ fn eval_sfm_lights(
             let dist = max(length(lvec), 1.0);
             ldir = lvec / dist;
             let dnorm = dist / range;
-            atten = clamp(1.0 / (1.0 + 3.2 * dnorm * dnorm), 0.0, 1.45);
+            let range_win = pow(clamp(1.0 - pow(clamp(dnorm, 0.0, 1.0), 4.0), 0.0, 1.0), 2.0);
+            atten = clamp((1.0 / (0.20 + 2.8 * dnorm * dnorm)) * range_win, 0.0, 2.2);
             if (kind == 1) {
                 // Spot / env_projectedtexture / DmeProjectedLight
                 let spot_axis = normalize(ldir_u.xyz);
@@ -190,7 +191,7 @@ fn eval_sfm_lights(
         }
     }
 
-    if (rim_enabled) {
+    if (rim_enabled && light_count > 0) {
         let rim = pow(clamp(1.0 - ndotv, 0.0, 1.0), max(rim_exp, 1.0)) * rim_boost;
         let rim_tint = mix(u.ambient_top.rgb * 0.65, vec3<f32>(0.85, 0.92, 1.0), 0.55);
         spec_accum = spec_accum + rim_tint * rim * (0.28 + 0.72 * hemi);
@@ -384,18 +385,38 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
     let is_translucent = (flags & 16) != 0;
     let pulse_npr = (flags & 32) != 0;
     let pulse_pbr = (flags & 64) != 0;
+    let is_dark_room = (flags & 128) != 0;
     let light_count = i32(u.scene_params.x + 0.5);
     let exposure = u.scene_params.y;
 
-    // Mode 8: Universal Stencil-Clean Planar Cast Floor Shadow (per-light weighted opacity, zero Z-fighting)
+    // Mode 8: Unified Stencil-Clean Planar Cast Floor Shadow (single shadow, washes out smoothly under bright/close lights)
     if (mode == 8) {
         let sdx = in.world_pos.x - u.eye_pos.x;
         let sdz = in.world_pos.z - u.eye_pos.z;
         let dist_c = length(vec2<f32>(sdx, sdz));
         let sr = max(u.scene_params.w, 12.0);
         let fade = 1.0 - smoothstep(sr * 1.4, sr * 6.2, dist_c);
-        let strength = clamp(u.scene_params.z, 0.0, 0.65);
-        return vec4<f32>(0.02, 0.022, 0.028, clamp(strength * fade, 0.0, 0.65));
+        var light_wash = 1.0;
+        if (light_count > 0) {
+            let lres_sh = eval_sfm_lights(
+                vec3<f32>(0.0, 1.0, 0.0),
+                v,
+                in.view_pos,
+                1.0,
+                false,
+                0.0,
+                16.0,
+                vec3<f32>(0.0),
+                false,
+                4.0,
+                0.0,
+                light_count,
+            );
+            let floor_lum = dot(lres_sh[0], vec3<f32>(0.299, 0.587, 0.114));
+            light_wash = clamp(1.0 - smoothstep(0.42, 2.05, floor_lum), 0.0, 1.0);
+        }
+        let strength = clamp(u.scene_params.z * light_wash, 0.0, 0.58);
+        return vec4<f32>(0.02, 0.022, 0.028, clamp(strength * fade, 0.0, 0.58));
     }
 
     // Mode 9: Studio Backdrop Configurable Floor (0=Smooth, 1=Checkerboard, 2=Concrete)
@@ -557,8 +578,11 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         return apply_workbench_post(apply_saturated_soft_internal(diffuse.rgb, n), n, v, in.cavity, ss_edge, solid_or_alpha);
     }
 
-    // Active SFM Engine Multi-Light + Source VertexLitGeneric pipeline (Linear HDR + Bump + HalfLambert + Phong + Rim + ACES + sRGB)
-    if (use_sfm && light_count > 0) {
+    // Active SFM Engine Multi-Light + Dark Room + Source VertexLitGeneric pipeline
+    if (use_sfm && (light_count > 0 || is_dark_room)) {
+        if (is_dark_room && light_count == 0) {
+            return vec4<f32>(0.0, 0.0, 0.0, select(solid_or_alpha, 1.0, mode == 1));
+        }
         let lres = eval_sfm_lights(
             n,
             v,
@@ -568,7 +592,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
             u.mat_props.y,
             u.mat_props.z,
             u.mat_fresnel.xyz,
-            rim_enabled,
+            rim_enabled && !is_dark_room,
             u.ambient_top.w,
             u.mat_fresnel.w,
             light_count,
@@ -583,7 +607,7 @@ fn fs_main(in: VsOut) -> @location(0) vec4<f32> {
         var hdr = albedo_lin * lres[0] + lres[1] * 0.55;
         let tm_lin = sfm_filmic_tonemap(hdr, max(exposure, 1.0));
         var out_rgb = pow(clamp(tm_lin, vec3<f32>(1e-4), vec3<f32>(1.0)), vec3<f32>(1.0 / 2.2));
-        if (selfillum && mode != 1) {
+        if (selfillum && mode != 1 && !is_dark_room) {
             out_rgb = max(out_rgb, base_sat * 0.92);
         }
         if (u.fog_params.w > 0.0001) {
