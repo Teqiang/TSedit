@@ -1,4 +1,4 @@
-# TSedit v0.5 (BETA) — ADVANCED VPK FILE EXPLORER
+# TSedit v0.7 — ADVANCED VPK FILE EXPLORER
 
 Created by **Teqiang**
 

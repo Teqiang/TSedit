@@ -15,7 +15,7 @@ mod dmx_preview;
 mod hex_preview;
 mod i18n;
 mod icons;
-mod live_monitor;
+mod image_preview;
 mod mdl_panels;
 mod mdl_preview;
 mod options;
@@ -28,6 +28,7 @@ mod theme;
 mod tree;
 mod updater;
 mod vcrypt_preview;
+mod video_preview;
 mod vtf_image_editor;
 
 use crate::app::VpkEditApp;

@@ -104,39 +104,12 @@ fn default_portable_dir() -> PathBuf {
     }
 }
 
-fn write_monitor_consent_preference(allow_share: bool) {
-    let Some(cfg_dir) = dirs::config_dir() else {
-        return;
-    };
-    let app_dir = cfg_dir.join("teqiang");
-    let _ = fs::create_dir_all(&app_dir);
-    let path = app_dir.join("tsedit.json");
-
-    let mut root = fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<serde_json::Value>(&s).ok())
-        .filter(|v| v.is_object())
-        .unwrap_or_else(|| serde_json::json!({}));
-
-    if let Some(obj) = root.as_object_mut() {
-        obj.insert(
-            "monitor_consent".to_string(),
-            serde_json::Value::String(if allow_share { "Accepted" } else { "PrivateHidden" }.to_string()),
-        );
-        obj.insert("monitor_share_enabled".to_string(), serde_json::Value::Bool(allow_share));
-    }
-    if let Ok(pretty) = serde_json::to_string_pretty(&root) {
-        let _ = fs::write(path, pretty);
-    }
-}
-
 struct InstallerApp {
     banner: Option<TextureHandle>,
     install_dir: String,
     create_desktop_shortcut: bool,
     create_start_menu: bool,
     launch_after: bool,
-    allow_live_monitor: bool,
     status: Option<(bool, String)>,
 }
 
@@ -149,7 +122,6 @@ impl InstallerApp {
             create_desktop_shortcut: true,
             create_start_menu: true,
             launch_after: true,
-            allow_live_monitor: true,
             status: None,
         }
     }
@@ -222,8 +194,6 @@ impl InstallerApp {
         let _ = fs::write(&ico_path, LOGO_ICO_BYTES);
         let png_path = target_dir.join("tsedit.png");
         let _ = fs::write(&png_path, LOGO_PNG_BYTES);
-
-        write_monitor_consent_preference(self.allow_live_monitor);
 
         if !portable_only {
             #[cfg(windows)]
@@ -383,7 +353,7 @@ impl eframe::App for InstallerApp {
                             .show(ui, |ui| {
                                 let arch_label = if cfg!(target_pointer_width = "32") { "32-bit (x32)" } else { "64-bit (x64)" };
                                 ui.label(
-                                    egui::RichText::new(format!("Instalador y Extractor Portable — TSedit v0.6 (BETA) [{arch_label}]"))
+                                    egui::RichText::new(format!("Instalador y Extractor Portable — TSedit v0.7 [{arch_label}]"))
                                         .strong()
                                         .size(14.5)
                                         .color(Color32::from_rgb(242, 245, 250)),
@@ -414,40 +384,6 @@ impl eframe::App for InstallerApp {
                                     ui.checkbox(&mut self.create_start_menu, "Acceso directo en Menú Inicio");
                                     ui.checkbox(&mut self.launch_after, "Abrir TSedit al terminar");
                                 });
-                            });
-
-                        ui.add_space(8.0);
-                        egui::Frame::NONE
-                            .fill(Color32::from_rgb(38, 41, 44))
-                            .stroke(Stroke::new(1.0_f32, Color32::from_rgb(58, 62, 66)))
-                            .corner_radius(CornerRadius::same(6))
-                            .inner_margin(Margin::same(12))
-                            .show(ui, |ui| {
-                                ui.label(
-                                    egui::RichText::new("Política de Privacidad — Estado en Vivo (Opcional)")
-                                        .strong()
-                                        .size(13.0)
-                                        .color(Color32::from_rgb(224, 133, 58)),
-                                );
-                                ui.add_space(4.0);
-                                ui.label(
-                                    egui::RichText::new(
-                                        "TSedit solicita tu permiso para mostrar únicamente tu nombre de usuario (Discord o alias) y el nombre del archivo/VPK abierto en el estado de actividad en vivo (incluso si desactivas el plugin en tu perfil de Discord). Nunca captura pantalla, archivos ni rutas locales."
-                                    )
-                                    .size(11.6)
-                                    .color(Color32::from_rgb(196, 202, 212)),
-                                );
-                                ui.add_space(6.0);
-                                ui.radio_value(
-                                    &mut self.allow_live_monitor,
-                                    true,
-                                    "Permitir compartir mi usuario y archivo actual en estado en vivo",
-                                );
-                                ui.radio_value(
-                                    &mut self.allow_live_monitor,
-                                    false,
-                                    "Modo Privado (Nadie ve mi usuario ni archivo actual)",
-                                );
                             });
 
                         ui.add_space(12.0);

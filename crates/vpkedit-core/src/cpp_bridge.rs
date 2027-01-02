@@ -349,8 +349,9 @@ pub fn dxt_encode_from_rgba8888(
     let bx = (width as usize).div_ceil(4).max(1);
     let by = (height as usize).div_ceil(4).max(1);
     let bsize = match mode {
-        DxtCodecMode::Dxt1 | DxtCodecMode::Dxt1OneBitAlpha | DxtCodecMode::Ati1n => 8,
-        DxtCodecMode::Dxt3 | DxtCodecMode::Dxt5 | DxtCodecMode::Ati2n => 16,
+        DxtCodecMode::Dxt1 | DxtCodecMode::Dxt1OneBitAlpha => 8,
+        DxtCodecMode::Dxt3 | DxtCodecMode::Dxt5 => 16,
+        _ => return Vec::new(),
     };
     let mut out = vec![0u8; bx * by * bsize];
     if src_rgba.len() < (width as usize) * (height as usize) * 4 {
@@ -922,10 +923,13 @@ pub fn vtf_decode_uncompressed(fmt_id: i32, pixel_count: u32, src: &[u8]) -> Opt
 }
 
 pub fn vtf_encode_uncompressed(fmt_id: i32, pixel_count: u32, src_rgba: &[u8]) -> Option<Vec<u8>> {
+    if pixel_count == 0 {
+        return Some(Vec::new());
+    }
     if src_rgba.len() < (pixel_count as usize) * 4 {
         return None;
     }
-    let mut dst = vec![0u8; (pixel_count as usize) * 4];
+    let mut dst = vec![0u8; (pixel_count as usize) * 16];
     let mut written = 0u32;
     let ok = unsafe { ts_vtf_encode_uncompressed(fmt_id, pixel_count, src_rgba.as_ptr(), dst.as_mut_ptr(), &mut written) };
     if ok != 0 {

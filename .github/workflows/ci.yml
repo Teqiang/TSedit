@@ -1,0 +1,114 @@
+name: TSedit CI (Windows & Linux)
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+jobs:
+  test-and-build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install Linux desktop & Vulkan/OpenGL/ALSA build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            build-essential pkg-config clang \
+            libgtk-3-dev libatk1.0-dev libgdk-pixbuf-2.0-dev \
+            libpango1.0-dev libcairo2-dev libglib2.0-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libxcursor-dev libxrandr-dev libxi-dev \
+            libgl1-mesa-dev libegl1-mesa-dev libasound2-dev libudev-dev
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Run workspace unit & integration tests (Linux)
+        run: cargo test --workspace -- --skip real_workshop_mdl
+      - name: Build TSedit v0.7 Linux release binaries
+        run: bash ./BUILD_LINUX.sh
+      - name: Package Linux portable archive
+        run: |
+          if [[ "${GITHUB_REF:-}" == refs/tags/* ]]; then TAG="$GITHUB_REF_NAME"; else TAG="v0.7"; fi
+          mkdir -p dist/linux
+          cp target/release/tsedit target/release/tseditcli target/release/tsedit-installer LICENSE THIRD_PARTY_NOTICES.md README.md dist/linux/
+          tar -C dist/linux -czf "dist/TSedit-${TAG}-Linux-x64.tar.gz" .
+      - name: Upload Linux release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tsedit-v0.7-linux-x64
+          path: |
+            target/release/tsedit
+            target/release/tseditcli
+            target/release/tsedit-installer
+            dist/TSedit-*-Linux-x64.tar.gz
+
+  test-and-build-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: i686-pc-windows-msvc
+      - uses: Swatinem/rust-cache@v2
+      - name: Run workspace tests (Windows x64)
+        run: cargo test --workspace
+      - name: Build TSedit v0.7 Windows x64 release binaries
+        run: |
+          cargo build --release -p vpkedit-core -p vpkedit-cli -p vpkedit-gui
+          cargo build --release -p tsedit-installer
+      - name: Build TSedit v0.7 Windows x32 release binaries
+        run: |
+          cargo build --release --target i686-pc-windows-msvc -p vpkedit-core -p vpkedit-cli -p vpkedit-gui
+          cargo build --release --target i686-pc-windows-msvc -p tsedit-installer
+      - name: Package Windows release archives
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF -like 'refs/tags/*') { $env:GITHUB_REF_NAME } else { "v0.7" }
+          New-Item -ItemType Directory -Force -Path dist/win-x64, dist/win-x32 | Out-Null
+          Copy-Item target/release/tsedit.exe, target/release/tseditcli.exe, LICENSE, THIRD_PARTY_NOTICES.md, README.md dist/win-x64/
+          Compress-Archive -Path dist/win-x64/* -DestinationPath "dist/TSedit-$tag-Windows-x64-Portable.zip" -Force
+          Copy-Item target/release/tsedit-installer.exe "dist/TSedit-$tag-Setup-Portable-x64.exe" -Force
+          Copy-Item target/i686-pc-windows-msvc/release/tsedit.exe, target/i686-pc-windows-msvc/release/tseditcli.exe, LICENSE, THIRD_PARTY_NOTICES.md, README.md dist/win-x32/
+          Compress-Archive -Path dist/win-x32/* -DestinationPath "dist/TSedit-$tag-Windows-x32-Portable.zip" -Force
+          Copy-Item target/i686-pc-windows-msvc/release/tsedit-installer.exe "dist/TSedit-$tag-Setup-Portable-x32.exe" -Force
+      - name: Upload Windows x64 release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tsedit-v0.7-windows-x64
+          path: |
+            target/release/tsedit.exe
+            target/release/tseditcli.exe
+            target/release/tsedit-installer.exe
+            dist/TSedit-*-Windows-x64-Portable.zip
+            dist/TSedit-*-Setup-Portable-x64.exe
+      - name: Upload Windows x32 release artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: tsedit-v0.7-windows-x86
+          path: |
+            target/i686-pc-windows-msvc/release/tsedit.exe
+            target/i686-pc-windows-msvc/release/tseditcli.exe
+            target/i686-pc-windows-msvc/release/tsedit-installer.exe
+            dist/TSedit-*-Windows-x32-Portable.zip
+            dist/TSedit-*-Setup-Portable-x32.exe
+
+  github-release:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [test-and-build-linux, test-and-build-windows]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+      - name: Publish GitHub Release Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/**/TSedit-*.zip
+            artifacts/**/TSedit-*.tar.gz
+            artifacts/**/TSedit-*-Setup-Portable-*.exe

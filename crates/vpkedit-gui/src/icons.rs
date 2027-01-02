@@ -9,6 +9,7 @@ pub enum IconKind {
     FolderOpen,
     Texture,
     Image,
+    Video,
     Audio,
     Model,
     Material,
@@ -42,8 +43,35 @@ impl IconKind {
             || lower.ends_with(".hdr")
             || lower.ends_with(".exr")
             || lower.ends_with(".ico")
+            || lower.ends_with(".qoi")
+            || lower.ends_with(".ppm")
+            || lower.ends_with(".pgm")
+            || lower.ends_with(".pnm")
+            || lower.ends_with(".tif")
+            || lower.ends_with(".tiff")
+            || lower.ends_with(".avif")
+            || lower.ends_with(".raw")
+            || lower.ends_with(".dng")
+            || lower.ends_with(".cr2")
+            || lower.ends_with(".nef")
+            || lower.ends_with(".arw")
         {
             Self::Image
+        } else if lower.ends_with(".bik")
+            || lower.ends_with(".bk2")
+            || lower.ends_with(".webm")
+            || lower.ends_with(".mp4")
+            || lower.ends_with(".m4v")
+            || lower.ends_with(".avi")
+            || lower.ends_with(".mov")
+            || lower.ends_with(".mkv")
+            || lower.ends_with(".wmv")
+            || lower.ends_with(".flv")
+            || lower.ends_with(".ogv")
+            || lower.ends_with(".mpg")
+            || lower.ends_with(".mpeg")
+        {
+            Self::Video
         } else if lower.ends_with(".wav")
             || lower.ends_with(".mp3")
             || lower.ends_with(".ogg")
@@ -115,6 +143,7 @@ impl IconKind {
             Self::Folder | Self::FolderOpen => "Carpeta",
             Self::Texture => "Textura VTF",
             Self::Image => "Imagen",
+            Self::Video => "Video",
             Self::Audio => "Audio",
             Self::Model => "Modelo 3D",
             Self::Material => "Material VMT",
@@ -136,6 +165,7 @@ impl IconKind {
                 Self::Folder | Self::FolderOpen => "Pasta",
                 Self::Texture => "Textura VTF",
                 Self::Image => "Imagem",
+                Self::Video => "Vídeo",
                 Self::Audio => "Áudio",
                 Self::Model => "Modelo 3D",
                 Self::Material => "Material VMT",
@@ -151,6 +181,7 @@ impl IconKind {
                 Self::Folder | Self::FolderOpen => "Dossier",
                 Self::Texture => "Texture VTF",
                 Self::Image => "Image",
+                Self::Video => "Vidéo",
                 Self::Audio => "Audio",
                 Self::Model => "Modèle 3D",
                 Self::Material => "Matériau VMT",
@@ -166,6 +197,7 @@ impl IconKind {
                 Self::Folder | Self::FolderOpen => "Ordner",
                 Self::Texture => "VTF-Textur",
                 Self::Image => "Bild",
+                Self::Video => "Video",
                 Self::Audio => "Audio",
                 Self::Model => "3D-Modell",
                 Self::Material => "VMT-Material",
@@ -181,6 +213,7 @@ impl IconKind {
                 Self::Folder | Self::FolderOpen => "Папка",
                 Self::Texture => "Текстура VTF",
                 Self::Image => "Изображение",
+                Self::Video => "Видео",
                 Self::Audio => "Аудио",
                 Self::Model => "3D-модель",
                 Self::Material => "Материал VMT",
@@ -196,6 +229,7 @@ impl IconKind {
                 Self::Folder | Self::FolderOpen => "文件夹",
                 Self::Texture => "VTF 纹理",
                 Self::Image => "图像",
+                Self::Video => "视频",
                 Self::Audio => "音频",
                 Self::Model => "3D 模型",
                 Self::Material => "VMT 材质",
@@ -211,6 +245,7 @@ impl IconKind {
                 Self::Folder | Self::FolderOpen => "フォルダ",
                 Self::Texture => "VTF テクスチャ",
                 Self::Image => "画像",
+                Self::Video => "動画",
                 Self::Audio => "オーディオ",
                 Self::Model => "3D モデル",
                 Self::Material => "VMT マテリアル",
@@ -226,6 +261,7 @@ impl IconKind {
                 Self::Folder | Self::FolderOpen => "폴더",
                 Self::Texture => "VTF 텍스처",
                 Self::Image => "이미지",
+                Self::Video => "비디오",
                 Self::Audio => "오디오",
                 Self::Model => "3D 모델",
                 Self::Material => "VMT 재질",
@@ -246,6 +282,7 @@ impl IconKind {
             Self::Folder | Self::FolderOpen => "Folder",
             Self::Texture => "VTF Texture",
             Self::Image => "Image",
+            Self::Video => "Video",
             Self::Audio => "Audio",
             Self::Model => "3D Model",
             Self::Material => "VMT Material",
@@ -261,7 +298,7 @@ impl IconKind {
     pub fn tint_color(self, _dark: bool) -> Color32 {
         match self {
             Self::Folder | Self::FolderOpen | Self::Script | Self::Res | Self::Generic => Color32::WHITE,
-            Self::Pack | Self::Texture | Self::Model | Self::Audio | Self::Material | Self::Dmx | Self::Map | Self::Image | Self::Encrypted => Color32::WHITE,
+            Self::Pack | Self::Texture | Self::Model | Self::Audio | Self::Video | Self::Material | Self::Dmx | Self::Map | Self::Image | Self::Encrypted => Color32::WHITE,
         }
     }
 
@@ -271,6 +308,7 @@ impl IconKind {
             Self::Texture => if dark { HL_OK } else { Color32::from_rgb(22, 145, 96) },
             Self::Model => if dark { HL_COOL } else { LT_COOL },
             Self::Audio => if dark { Color32::from_rgb(138, 198, 92) } else { Color32::from_rgb(65, 138, 35) },
+            Self::Video => Color32::from_rgb(240, 114, 152),
             Self::Material => if dark { HL_ACCENT } else { LT_ACCENT },
             Self::Dmx => Color32::from_rgb(176, 132, 245),
             Self::Encrypted => HL_BAD,
@@ -338,10 +376,10 @@ impl IconAtlas {
         let mut ui_icons = HashMap::new();
 
         // Preserved custom icons: VTF (.vtf/.xtf), VPK (.vpk), and Squirrel (.nut/.gnut/.nuc)
-        if let Some(tex) = load_ico_icon(
+        if let Some(tex) = load_png_icon(
             ctx,
             "tcc_src_ico_vtf",
-            include_bytes!("../../../assets/icons/vtf_app.ico"),
+            include_bytes!("../../../assets/icons/vtf_icon.png"),
         ) {
             ext_textures.insert("vtf", tex.clone());
             ext_textures.insert("xtf", tex.clone());
@@ -376,6 +414,7 @@ impl IconAtlas {
             ("error", include_bytes!("../../../assets/icons/error.png").as_slice()),
             ("kofi", include_bytes!("../../../assets/icons/kofi.png").as_slice()),
             ("app_logo", include_bytes!("../../../assets/logo.png").as_slice()),
+            ("vpk_merge", include_bytes!("../../../assets/icons/vpk_merge.png").as_slice()),
             ("missing_question", include_bytes!("../../../assets/icons/missing_question.png").as_slice()),
         ] {
             if let Some(tex) = load_png_icon(ctx, &format!("vpkedit_ui_{name}"), bytes) {
@@ -515,6 +554,14 @@ impl IconAtlas {
             ext_textures.insert("pcf", tex.clone());
             textures.insert(IconKind::Dmx, tex);
         }
+        if let Some(tex) = load_png_icon(
+            ctx,
+            "tsedit_custom_mdl_icon",
+            include_bytes!("../../../assets/icons/mdl_tool.png"),
+        ) {
+            ext_textures.insert("mdl", tex.clone());
+            textures.insert(IconKind::Model, tex);
+        }
         if let Some(t) = ext_textures.get("ctx").cloned() {
             ext_textures.insert("ekv", t);
         }
@@ -537,6 +584,7 @@ impl IconAtlas {
             IconKind::Pack,
             IconKind::Texture,
             IconKind::Image,
+            IconKind::Video,
             IconKind::Audio,
             IconKind::Model,
             IconKind::Material,
@@ -605,8 +653,8 @@ impl IconAtlas {
         if !matches!(kind, IconKind::Folder | IconKind::FolderOpen) {
             let lower = name_or_path.to_ascii_lowercase();
             if let Some((_, raw_ext)) = lower.rsplit_once('.') {
-                // Keep exact custom icons for VTF, VPK, Squirrel (.nut/.gnut/.nuc), Hammer++ BSP, and PCF particles
-                if matches!(raw_ext, "vtf" | "xtf" | "vpk" | "nut" | "gnut" | "nuc" | "bsp" | "pcf") {
+                // Keep exact custom icons for VTF, VPK, Squirrel (.nut/.gnut/.nuc), Hammer++ BSP, PCF particles, and MDL models
+                if matches!(raw_ext, "vtf" | "xtf" | "vpk" | "nut" | "gnut" | "nuc" | "bsp" | "pcf" | "mdl") {
                     if let Some(tex) = self.ext_textures.get(raw_ext) {
                         paint_shadowed_tex(painter, tex.id(), rect, Color32::WHITE, dark);
                         return;
@@ -957,6 +1005,18 @@ fn svg_for_kind(kind: IconKind) -> &'static str {
   <path d="M12 47 L26 27 L36 39 L43 31 L52 47 Z" fill="#6FB3EB"/>
 </svg>"##
         }
+        IconKind::Video => {
+            r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <rect x="6" y="10" width="52" height="44" rx="8" fill="#231926" stroke="#F07298" stroke-width="2.2"/>
+  <rect x="11" y="15" width="5" height="6" rx="1" fill="#F07298" fill-opacity="0.7"/>
+  <rect x="11" y="29" width="5" height="6" rx="1" fill="#F07298" fill-opacity="0.7"/>
+  <rect x="11" y="43" width="5" height="6" rx="1" fill="#F07298" fill-opacity="0.7"/>
+  <rect x="48" y="15" width="5" height="6" rx="1" fill="#F07298" fill-opacity="0.7"/>
+  <rect x="48" y="29" width="5" height="6" rx="1" fill="#F07298" fill-opacity="0.7"/>
+  <rect x="48" y="43" width="5" height="6" rx="1" fill="#F07298" fill-opacity="0.7"/>
+  <polygon points="27,22 44,32 27,42" fill="#FFFFFF"/>
+</svg>"##
+        }
         IconKind::Audio => {
             r##"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
   <rect x="6" y="6" width="52" height="52" rx="8" fill="#18221D" stroke="#6BC46D" stroke-width="2.2"/>
@@ -1067,4 +1127,29 @@ pub(crate) fn paint_shadowed_tex(
         );
     }
     painter.image(tex_id, rect, uv, tint);
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn icon_extension_mapping_covers_mdl_video_and_images() {
+        assert_eq!(IconKind::from_extension("models/survivors/rochelle.mdl"), IconKind::Model);
+        assert_eq!(IconKind::from_extension("media/intro.bik"), IconKind::Video);
+        assert_eq!(IconKind::from_extension("clips/trailer.mp4"), IconKind::Video);
+        assert_eq!(IconKind::from_extension("clips/menu.webm"), IconKind::Video);
+        assert_eq!(IconKind::from_extension("textures/hud.png"), IconKind::Image);
+        assert_eq!(IconKind::from_extension("textures/sensor.raw"), IconKind::Image);
+        assert_eq!(IconKind::from_extension("textures/photo.tiff"), IconKind::Image);
+        assert_eq!(IconKind::from_extension("sound/shoot.wav"), IconKind::Audio);
+
+        let mdl_icon_png = include_bytes!("../../../assets/icons/mdl_tool.png");
+        assert!(mdl_icon_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let vtf_png = include_bytes!("../../../assets/icons/vtf_icon.png");
+        assert!(vtf_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+        let merge_png = include_bytes!("../../../assets/icons/vpk_merge.png");
+        assert!(merge_png.starts_with(b"\x89PNG\r\n\x1a\n"));
+    }
 }

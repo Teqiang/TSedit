@@ -53,7 +53,7 @@ fn main() {
         let manifest_xml = workspace_root.join("assets").join("tsedit.manifest");
         println!("cargo:rerun-if-changed={}", win7_c.display());
         println!("cargo:rerun-if-changed={}", manifest_xml.display());
-        if win7_c.exists() {
+        if win7_c.exists() && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
             let obj_path = out_dir.join("win7_compat.obj");
             let mut build = cc::Build::new();
             build.file(&win7_c).warnings(false).flag_if_supported("/Zl");
@@ -95,7 +95,7 @@ fn main() {
                 }
             }
             res.set("ProductName", "TSedit Setup & Portable");
-            res.set("FileDescription", "TSedit v0.6 (BETA) Installer & Portable Extractor");
+            res.set("FileDescription", "TSedit v0.7 Installer & Portable Extractor");
             res.set("CompanyName", "Teqiang");
             let _ = res.compile();
         }

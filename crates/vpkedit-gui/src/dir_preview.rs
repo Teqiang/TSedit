@@ -25,6 +25,8 @@ pub enum DirAction {
     EditEntry(String),
     AddFilesToDir(String),
     AddDirToDir(String),
+    CreateFolder(String),
+    DeleteActiveVpk,
     RenameFile(String),
     RenameDir(String),
     MoveEntry { src_path: String, dst_dir: String },
@@ -1477,7 +1479,11 @@ impl DirPreview {
                             if row.is_dir { text_muted(dark) } else { cool_color(dark) },
                         );
 
-                        if !read_only && resp.drag_started_by(egui::PointerButton::Primary) {
+                        if !read_only
+                            && active_drag.is_none()
+                            && (resp.drag_started_by(egui::PointerButton::Primary)
+                                || (resp.dragged_by(egui::PointerButton::Primary) && resp.drag_delta().length_sq() > 1.0))
+                        {
                             *start_drag_row = Some((row.full_path.clone(), row.is_dir));
                         }
                         if resp.clicked() || resp.double_clicked() {
@@ -1591,7 +1597,11 @@ impl DirPreview {
                             if row.is_dir { text_secondary(dark) } else { cool_color(dark) },
                         );
 
-                        if !read_only && resp.drag_started_by(egui::PointerButton::Primary) {
+                        if !read_only
+                            && active_drag.is_none()
+                            && (resp.drag_started_by(egui::PointerButton::Primary)
+                                || (resp.dragged_by(egui::PointerButton::Primary) && resp.drag_delta().length_sq() > 1.0))
+                        {
                             *start_drag_row = Some((row.full_path.clone(), row.is_dir));
                         }
                         if resp.clicked() || resp.double_clicked() {
@@ -1709,7 +1719,11 @@ impl DirPreview {
                             text_muted(dark),
                         );
 
-                        if !read_only && resp.drag_started_by(egui::PointerButton::Primary) {
+                        if !read_only
+                            && active_drag.is_none()
+                            && (resp.drag_started_by(egui::PointerButton::Primary)
+                                || (resp.dragged_by(egui::PointerButton::Primary) && resp.drag_delta().length_sq() > 1.0))
+                        {
                             *start_drag_row = Some((row.full_path.clone(), row.is_dir));
                         }
                         if resp.clicked() || resp.double_clicked() {
@@ -1775,16 +1789,25 @@ fn attach_row_context_menu(
     actions: &mut Vec<DirAction>,
 ) {
     let s = tr(lang);
+    let es = lang.resolve() == AppLanguage::Spanish;
     resp.context_menu(|ui| {
         if selected.len() > 1 {
             let paths: Vec<String> = selected.iter().cloned().collect();
-            if ui.button(s.dir_extract).clicked() {
+            let ext_lbl = if es {
+                format!("Extraer a una carpeta... ({})", paths.len())
+            } else {
+                format!("Extract to Folder... ({})", paths.len())
+            };
+            if ui.button(ext_lbl).clicked() {
                 actions.push(DirAction::ExtractSelected(paths.clone()));
                 ui.close_menu();
             }
-            if !read_only && ui.button(s.dir_delete).clicked() {
-                actions.push(DirAction::RemoveFiles(paths, true));
-                ui.close_menu();
+            if !read_only {
+                let del_lbl = format!("{} ({})", s.dir_delete, paths.len());
+                if ui.button(del_lbl).clicked() {
+                    actions.push(DirAction::RemoveFiles(paths, true));
+                    ui.close_menu();
+                }
             }
         } else if row.is_dir {
             if ui.button(s.dir_open).clicked() {

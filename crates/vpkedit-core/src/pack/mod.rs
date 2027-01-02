@@ -1,3 +1,4 @@
+pub mod archive_ops;
 pub mod bsp;
 pub mod folder;
 pub mod gcf;
@@ -325,6 +326,18 @@ pub fn openable_extensions() -> &'static [&'static str] {
         ".gif",
         ".webp",
         ".svg",
+        ".raw",
+        ".tif",
+        ".tiff",
+        ".hdr",
+        ".exr",
+        ".qoi",
+        ".bik",
+        ".mp4",
+        ".webm",
+        ".avi",
+        ".mov",
+        ".mkv",
     ]
 }
 
@@ -348,6 +361,12 @@ pub trait PackFileBackend: Send + Sync {
     fn vpk_version(&self) -> Option<u32> {
         None
     }
+
+    fn is_unsaved_neutral(&self) -> bool {
+        false
+    }
+
+    fn set_single_file_default(&mut self, _single: bool) {}
 
     fn set_vpk_version(&mut self, _version: u32) -> Result<()> {
         Err(VpkError::Unsupported("Not a VPK pack file".into()))
@@ -502,6 +521,24 @@ impl PackFile {
             _ => return Err(VpkError::Unsupported(format!("Creating {} is not supported", kind.display_name()))),
         };
         Ok(Self::from_backend(backend))
+    }
+
+    pub fn new_neutral_vpk(version: u32, single_file: bool, filename: &str) -> Self {
+        Self::from_backend(Box::new(vpk::VpkPack::new_neutral(
+            PathBuf::from(filename),
+            version,
+            VPK_DEFAULT_CHUNK_SIZE,
+            false,
+            single_file,
+        )))
+    }
+
+    pub fn is_unsaved_neutral(&self) -> bool {
+        self.backend.is_unsaved_neutral()
+    }
+
+    pub fn set_single_file_default(&mut self, single: bool) {
+        self.backend.set_single_file_default(single);
     }
 
     pub fn kind(&self) -> PackFileKind {

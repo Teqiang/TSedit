@@ -12,8 +12,9 @@ use vpkedit_core::vtf::{
     compute_image_reflectivity, correct_gamma_rgba8888, dilate_rgba8888,
     generate_normal_map_rgba8888, parse_ttx_vtf, HeightConversionMethod, ImageFormat,
     KernelFilter, MipmapFilter, NormalAlphaResult, Ppl, ResizeMethod, Vtf, VtfCreateOptions,
-    ALL_VTF_FLAGS, TEXTUREFLAGS_CLAMPS, TEXTUREFLAGS_CLAMPT, TEXTUREFLAGS_EIGHTBITALPHA,
-    TEXTUREFLAGS_NOLOD, TEXTUREFLAGS_NOMIP, TEXTUREFLAGS_NORMAL, TEXTUREFLAGS_SRGB,
+    ALL_VTF_FLAGS, AUX_COMPRESSION_METHOD_DEFLATE, AUX_COMPRESSION_METHOD_ZSTD,
+    TEXTUREFLAGS_CLAMPS, TEXTUREFLAGS_CLAMPT, TEXTUREFLAGS_EIGHTBITALPHA, TEXTUREFLAGS_NOLOD,
+    TEXTUREFLAGS_NOMIP, TEXTUREFLAGS_NORMAL, TEXTUREFLAGS_SRGB,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -116,7 +117,7 @@ pub struct TexturePreview {
     info_compression: String,
     error: Option<String>,
 
-    // VTF++ native editor state
+    // VTF native editor state
     tab: EditorTab,
     cfg: VtfCreateOptions,
     gamma_enabled: bool,
@@ -497,6 +498,7 @@ impl TexturePreview {
         }
     }
 
+    #[allow(dead_code)]
     pub fn load_image(&mut self, ctx: &egui::Context, bytes: &[u8]) {
         self.reset_state();
         self.is_standard_image = true;
@@ -519,6 +521,7 @@ impl TexturePreview {
         }
     }
 
+    #[allow(dead_code)]
     pub fn load_svg(&mut self, ctx: &egui::Context, bytes: &[u8]) {
         self.reset_state();
         self.is_standard_image = true;
@@ -586,13 +589,18 @@ impl TexturePreview {
         self.info_version = format!("VTF {}.{}", vtf.version_major, vtf.version_minor);
         self.info_format = vtf.format.name().to_string();
         self.info_compression = if vtf.aux_compression != 0 {
-            format!("ZSTD ({})", vtf.aux_compression)
+            let m = if vtf.aux_compression_method == AUX_COMPRESSION_METHOD_ZSTD {
+                "Zstd"
+            } else {
+                "Deflate"
+            };
+            format!("{m} (Lvl {})", vtf.aux_compression)
         } else {
             String::new()
         };
 
-        // Sync VTF++ controls from the loaded VTF header
-        self.cfg.version_minor = vtf.version_minor.clamp(0, 5);
+        // Sync VTF controls from the loaded VTF header
+        self.cfg.version_minor = vtf.version_minor.clamp(0, 6);
         self.cfg.format = vtf.decode_format();
         if !ImageFormat::writable_formats().contains(&self.cfg.format) {
             self.cfg.format = if self.has_alpha {
@@ -609,6 +617,15 @@ impl TexturePreview {
         self.cfg.generate_mipmaps = vtf.mipmap_count > 1 && (vtf.flags & TEXTUREFLAGS_NOMIP == 0);
         self.cfg.srgb_mips = (vtf.flags & TEXTUREFLAGS_SRGB) != 0;
         self.cfg.generate_thumbnail = vtf.low_res_format != ImageFormat::None && vtf.low_res_width > 0;
+        self.cfg.aux_compression_level = vtf.aux_compression.clamp(0, 9) as i16;
+        self.cfg.aux_compression_method = if vtf.aux_compression_method == AUX_COMPRESSION_METHOD_ZSTD {
+            AUX_COMPRESSION_METHOD_ZSTD
+        } else {
+            AUX_COMPRESSION_METHOD_DEFLATE
+        };
+        self.cfg.lod_clamp = vtf.lod_clamp;
+        self.cfg.kvd_info = vtf.kvd_info.clone();
+        self.cfg.generate_spheremap = vtf.has_spheremap;
 
         self.vtf = Some(vtf);
         self.decode_vtf_frame(ctx);
@@ -940,7 +957,7 @@ impl TexturePreview {
                     self.worker_rx = None;
                     self.worker_progress = None;
                     self.worker_started = None;
-                    self.error = Some(format!("VTF++ error: {e}"));
+                    self.error = Some(format!("VTF error: {e}"));
                 }
                 Err(mpsc::TryRecvError::Disconnected) => {
                     self.worker_rx = None;
@@ -1139,7 +1156,7 @@ impl TexturePreview {
                 )
                 .show_inside(ui, |ui| {
                     ui.horizontal(|ui| {
-                        ui.label(egui::RichText::new(if es { "Información VTF++" } else { "VTF++ Info" }).strong().size(14.5).color(text_primary(dark)));
+                        ui.label(egui::RichText::new(if es { "Información VTF" } else { "VTF Info" }).strong().size(14.5).color(text_primary(dark)));
                     });
                     ui.separator();
                     egui::ScrollArea::vertical().id_salt("vtf_info_panel_scroll").show(ui, |ui| {
@@ -1326,7 +1343,7 @@ impl TexturePreview {
                                     egui::ComboBox::from_id_salt("vtf_ver_combo")
                                         .selected_text(format!("7.{}", self.cfg.version_minor))
                                         .show_ui(ui, |ui| {
-                                            for ver in 0..=5u32 {
+                                            for ver in 0..=6u32 {
                                                 ui.selectable_value(&mut self.cfg.version_minor, ver, format!("7.{ver}"));
                                             }
                                         });
@@ -1378,10 +1395,103 @@ impl TexturePreview {
                                 });
 
                                 ui.add_space(4.0);
+                                if self.cfg.resize_method == ResizeMethod::Set {
+                                    ui.horizontal(|ui| {
+                                        ui.label(if es { "Tamaño exacto:" } else { "Explicit size:" });
+                                        ui.add(egui::DragValue::new(&mut self.cfg.target_width).range(1..=8192).prefix("W:"));
+                                        ui.add(egui::DragValue::new(&mut self.cfg.target_height).range(1..=8192).prefix("H:"));
+                                    });
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(
+                                        &mut self.cfg.resize_clamp,
+                                        if es { "Limitar resolución máxima (Clamp)" } else { "Clamp maximum resolution" },
+                                    );
+                                });
+                                if self.cfg.resize_clamp {
+                                    ui.horizontal(|ui| {
+                                        ui.add(egui::DragValue::new(&mut self.cfg.resize_clamp_width).range(16..=8192).prefix("MaxW:"));
+                                        ui.add(egui::DragValue::new(&mut self.cfg.resize_clamp_height).range(16..=8192).prefix("MaxH:"));
+                                        ui.checkbox(
+                                            &mut self.cfg.resize_clamp_aspect,
+                                            if es { "Proporción" } else { "Aspect" },
+                                        );
+                                    });
+                                }
+
                                 ui.horizontal(|ui| {
                                     ui.checkbox(&mut self.cfg.generate_mipmaps, s.vtf_gen_mips);
                                     vtf_info_dot(ui, vtf_tip(lang, "gen_mips"), dark);
                                 });
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(
+                                        &mut self.cfg.normalize_normal_mips,
+                                        if es { "Renormalizar mips de mapa normal" } else { "Renormalize normal-map mips" },
+                                    );
+                                });
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(
+                                        &mut self.cfg.distance_field_alpha,
+                                        if es { "Alpha por campo de distancia (SDF)" } else { "Distance Field Alpha (SDF)" },
+                                    );
+                                });
+                                if self.cfg.distance_field_alpha {
+                                    ui.horizontal(|ui| {
+                                        ui.label(if es { "Radio SDF:" } else { "SDF radius:" });
+                                        ui.add(egui::Slider::new(&mut self.cfg.distance_field_radius, 1.0..=64.0));
+                                    });
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.checkbox(
+                                        &mut self.cfg.generate_spheremap,
+                                        if es { "Generar SphereMap (7ª cara v7.0–7.4)" } else { "Generate SphereMap (7th face v7.0–7.4)" },
+                                    );
+                                });
+
+                                if self.cfg.version_minor >= 6 {
+                                    ui.separator();
+                                    ui.label(
+                                        egui::RichText::new(if es { "Compresión auxiliar VTF 7.6 (AXC)" } else { "VTF 7.6 Auxiliary Compression (AXC)" })
+                                            .strong()
+                                            .size(11.5),
+                                    );
+                                    ui.horizontal(|ui| {
+                                        ui.label(if es { "Método:" } else { "Method:" });
+                                        egui::ComboBox::from_id_salt("vtf_axc_method")
+                                            .selected_text(if self.cfg.aux_compression_method == AUX_COMPRESSION_METHOD_ZSTD {
+                                                "Zstd (93)"
+                                            } else {
+                                                "Deflate (8)"
+                                            })
+                                            .show_ui(ui, |ui| {
+                                                ui.selectable_value(&mut self.cfg.aux_compression_method, AUX_COMPRESSION_METHOD_DEFLATE, "Deflate (8)");
+                                                ui.selectable_value(&mut self.cfg.aux_compression_method, AUX_COMPRESSION_METHOD_ZSTD, "Zstd (93)");
+                                            });
+                                        ui.label(if es { "Nivel:" } else { "Level:" });
+                                        ui.add(egui::DragValue::new(&mut self.cfg.aux_compression_level).range(0..=9));
+                                    });
+                                }
+
+                                if self.cfg.version_minor >= 3 {
+                                    ui.separator();
+                                    let mut has_lod = self.cfg.lod_clamp.is_some();
+                                    if ui.checkbox(&mut has_lod, if es { "LOD Clamp (v7.3+)" } else { "LOD Clamp (v7.3+)" }).changed() {
+                                        self.cfg.lod_clamp = if has_lod { Some((0, 0)) } else { None };
+                                    }
+                                    if let Some((ref mut lu, ref mut lv)) = self.cfg.lod_clamp {
+                                        ui.horizontal(|ui| {
+                                            ui.add(egui::DragValue::new(lu).range(0..=16).prefix("U:"));
+                                            ui.add(egui::DragValue::new(lv).range(0..=16).prefix("V:"));
+                                        });
+                                    }
+                                    let mut has_kvd = self.cfg.kvd_info.is_some();
+                                    if ui.checkbox(&mut has_kvd, if es { "Metadatos KVD" } else { "KVD Metadata" }).changed() {
+                                        self.cfg.kvd_info = if has_kvd { Some(String::new()) } else { None };
+                                    }
+                                    if let Some(ref mut kvd) = self.cfg.kvd_info {
+                                        ui.add(egui::TextEdit::singleline(kvd).hint_text("KeyValues KVD..."));
+                                    }
+                                }
                                 ui.horizontal(|ui| {
                                     if ui.checkbox(&mut self.cfg.srgb_mips, s.vtf_srgb_mips).changed() {
                                         if self.cfg.srgb_mips {
@@ -2275,7 +2385,7 @@ impl TexturePreview {
             );
         }
 
-        // EditorVTF++ interactive canvas guides (Photoshop transform box + resize handles for Text, brush ring, rect drag box)
+        // EditorVTF interactive canvas guides (transform box + resize handles for Text, brush ring, rect drag box)
         if editing_canvas_active {
             if let Some(ref doc) = self.editor_doc {
                 let tw = doc.width;
@@ -2467,7 +2577,7 @@ impl TexturePreview {
                 self.sync_editor_to_preview(ui.ctx());
             }
 
-            // Rich right-click context menu on EditorVTF++ canvas (Duplicate, Delete, Rotate, Flip, Center, Layer order)
+            // Rich right-click context menu on EditorVTF canvas (Duplicate, Delete, Rotate, Flip, Center, Layer order)
             let mut ctx_changed = false;
             response.context_menu(|ui| {
                 ui.set_min_width(195.0);
@@ -2627,7 +2737,7 @@ impl TexturePreview {
             }
         }
 
-        // Loading / Applying VTF++ settings floating card with thin progress bar + elapsed time
+        // Loading / Applying VTF settings floating card with thin progress bar + elapsed time
         if let (Some(ref prog_arc), Some(started)) = (&self.worker_progress, self.worker_started) {
             let elapsed = started.elapsed().as_secs_f32();
             let (base_p, stage) = prog_arc
@@ -2663,7 +2773,7 @@ impl TexturePreview {
                 if es {
                     "Cargando, aplicando configuraciones..."
                 } else {
-                    "Applying VTF++ settings..."
+                    "Applying VTF settings..."
                 },
                 egui::FontId::proportional(13.5),
                 text_primary(dark),
@@ -2754,7 +2864,7 @@ impl TexturePreview {
         let es = lang.resolve() == AppLanguage::Spanish;
         let dark = ui.visuals().dark_mode;
 
-        // Photoshop single-key tool shortcuts + Ctrl+Z / Ctrl+Y inside EditorVTF++
+        // Single-key tool shortcuts + Ctrl+Z / Ctrl+Y inside EditorVTF
         if !ui.ctx().wants_keyboard_input() {
             let mut did_hist = false;
             ui.input(|i| {
@@ -4094,8 +4204,8 @@ fn vtf_tip(lang: AppLanguage, key: &str) -> &'static str {
         ("mip", false) => "Mipmap LOD level. Mip 0 is full resolution; each higher level halves width and height for distant rendering.",
         ("frame", true) => "Índice de cuadro actual si el archivo .vtf contiene una textura animada (multicuadro).",
         ("frame", false) => "Current animation frame index if this VTF is animated.",
-        ("face", true) => "Cara del Cubemap según VTFLib/Source: 0=+X (Derecha), 1=-X (Izquierda), 2=+Y (Atrás), 3=-Y (Frente), 4=+Z (Arriba), 5=-Z (Abajo).",
-        ("face", false) => "Cubemap face index per VTFLib/Source: 0=+X Right, 1=-X Left, 2=+Y Back, 3=-Y Front, 4=+Z Up, 5=-Z Down.",
+        ("face", true) => "Cara del Cubemap en Source: 0=+X (Derecha), 1=-X (Izquierda), 2=+Y (Atrás), 3=-Y (Frente), 4=+Z (Arriba), 5=-Z (Abajo).",
+        ("face", false) => "Cubemap face index in Source: 0=+X Right, 1=-X Left, 2=+Y Back, 3=-Y Front, 4=+Z Up, 5=-Z Down.",
         ("slice", true) => "Corte de profundidad Z (0..depth-1) en texturas volumétricas 3D.",
         ("slice", false) => "Depth slice index (0..depth-1) for 3D volumetric textures.",
         ("alpha", true) => "Activa o desactiva la transparencia (canal Alfa) en la vista previa. Desactívalo para ver el RGB oculto bajo píxeles transparentes.",
@@ -4104,14 +4214,14 @@ fn vtf_tip(lang: AppLanguage, key: &str) -> &'static str {
         ("tile", false) => "Tiles the texture 3x3 to check seamless edge wrapping.",
         ("channel", true) => "Aísla RGBA completo, RGB opaco, Rojo (R), Verde (G), Azul (B) o solo la máscara Alfa (A) en escala de grises.",
         ("channel", false) => "Isolates full RGBA, opaque RGB, Red, Green, Blue, or grayscale Alpha mask.",
-        ("version", true) => "Versión de cabecera VTF (VTFLib): 7.2 (HL2 clásico, añade texturas 3D), 7.3/7.4 (Orange Box / L4D2, añade diccionario de recursos), 7.5 (Portal 2 / Alien Swarm, elimina spheremap obsoleto y admite compresión auxiliar).",
-        ("version", false) => "VTF header version (VTFLib): 7.2 (HL2 volume textures), 7.3/7.4 (Orange Box/L4D2 resources), 7.5 (Portal 2/ASW drops legacy spheremap).",
+        ("version", true) => "Versión de cabecera VTF: 7.2 (HL2 clásico, añade texturas 3D), 7.3/7.4 (Orange Box / L4D2, añade diccionario de recursos), 7.5 (Portal 2 / Alien Swarm, elimina spheremap obsoleto), 7.6 (AXC Zstd/Deflate).",
+        ("version", false) => "VTF header version: 7.2 (HL2 volume textures), 7.3/7.4 (Orange Box/L4D2 resources), 7.5 (Portal 2/ASW drops legacy spheremap), 7.6 (AXC Zstd/Deflate).",
         ("format", true) => "Formato de píxel VTF: DXT1 (4 bpp, opaco o alfa 1-bit, el más ligero), DXT3 (8 bpp, alfa explícito 4 bits), DXT5 (8 bpp, alfa interpolado suave 8 bits, estándar para transparencia y máscaras), BGR888 (24 bpp sin alfa ni compresión), BGRA8888 / RGBA8888 (32 bpp sin pérdida ni compresión).",
         ("format", false) => "VTF pixel format: DXT1 (4 bpp opaque/1-bit alpha), DXT3 (8 bpp explicit alpha), DXT5 (8 bpp smooth interpolated alpha), BGR888 (24 bpp uncompressed), BGRA8888/RGBA8888 (32 bpp lossless uncompressed).",
         ("resize", true) => "Cómo ajustar dimensiones que no son potencia de 2 (256, 512, 1024...): Nearest (más cercano), Biggest (redondea arriba), Smallest (redondea abajo) o Set (mantener exacto). Source exige potencias de 2 en texturas con mipmaps.",
         ("resize", false) => "Non-power-of-two resize policy (Nearest, Biggest, Smallest power of 2, or keep exact). Source requires power-of-two dimensions for mipmapped textures.",
-        ("mip_filter", true) => "Filtro de reescalado al crear Mipmaps según VTFLib (Point, Box, Triangle, Quadratic, Cubic, Catrom, Mitchell, Gaussian, Sinc, Bessel, Hanning, Hamming, Blackman, Kaiser). Kaiser/Catrom/Lanczos conservan mayor nitidez.",
-        ("mip_filter", false) => "VTFLib resampling kernel used to generate mipmap levels (Box, Triangle, Catrom, Mitchell, Kaiser, etc.).",
+        ("mip_filter", true) => "Filtro de reescalado al crear Mipmaps (Point, Box, Triangle, Quadratic, Cubic, Catrom, Mitchell, Gaussian, Sinc, Bessel, Hanning, Hamming, Blackman, NICE, Kaiser). Kaiser/Catrom/NICE conservan mayor nitidez.",
+        ("mip_filter", false) => "Resampling kernel used to generate mipmap levels (Box, Triangle, Catrom, Mitchell, Sinc, Bessel, NICE, Kaiser, etc.).",
         ("bump", true) => "Factor de altura (Bumpmap Scale) guardado en la cabecera VTF cuando la textura es usada como mapa normal / relieve ($bumpmap).",
         ("bump", false) => "Height scale factor stored in VTF header for tangent-space bump/normal mapping.",
         ("start_frame", true) => "Cuadro inicial mostrado al comenzar la reproducción de una textura animada en Source.",
@@ -4128,12 +4238,12 @@ fn vtf_tip(lang: AppLanguage, key: &str) -> &'static str {
         ("gamma", false) => "Applies gamma correction (2.2 standard) to pixel data before compression.",
         ("dilate", true) => "Extiende el color RGB de los bordes opacos hacia píxeles transparentes (alfa = 0) para eliminar contornos negros o blancos al filtrar mipmaps.",
         ("dilate", false) => "Bleeds opaque RGB colors into alpha=0 pixels to eliminate dark/white border halos during mipmap filtering.",
-        ("normal_kernel", true) => "Kernel VTFLib de derivada para calcular normales desde altura: 4x (rápido), 3x3, 5x5, 7x7, 9x9 (pendientes más suaves) o DuDv (mapa de refracción/desplazamiento).",
-        ("normal_kernel", false) => "VTFLib edge-detection kernel for normal map generation (4x, 3x3, 5x5, 7x7, 9x9, or DuDv).",
-        ("normal_height", true) => "Fuente de altura por píxel (VTFLib HeightConversionMethod): Alpha, Promedio RGB, Biased RGB, Rojo, Verde, Azul, Max RGB o Espacio de Color (luminancia).",
-        ("normal_height", false) => "VTFLib height evaluation source from input pixels (Alpha, Average/Biased/Max RGB, R/G/B, or perceptual Colorspace).",
-        ("normal_alpha", true) => "Contenido del canal Alfa en el normal map generado (VTFLib NormalAlphaResult): Sin cambios, Altura (útil para parallax), Negro o Blanco.",
-        ("normal_alpha", false) => "VTFLib alpha channel output for normal maps: No Change, Height map, Black (0), or White (255).",
+        ("normal_kernel", true) => "Kernel de derivada para calcular normales desde altura: 4x (rápido), 3x3, 5x5, 7x7, 9x9 (pendientes más suaves) o DuDv (mapa de refracción/desplazamiento).",
+        ("normal_kernel", false) => "Edge-detection kernel for normal map generation (4x, 3x3, 5x5, 7x7, 9x9, or DuDv).",
+        ("normal_height", true) => "Fuente de altura por píxel: Alpha, Promedio RGB, Biased RGB, Rojo, Verde, Azul, Max RGB o Espacio de Color (luminancia).",
+        ("normal_height", false) => "Height evaluation source from input pixels (Alpha, Average/Biased/Max RGB, R/G/B, or perceptual Colorspace).",
+        ("normal_alpha", true) => "Contenido del canal Alfa en el normal map generado: Sin cambios, Altura (útil para parallax), Negro o Blanco.",
+        ("normal_alpha", false) => "Alpha channel output for normal maps: No Change, Height map, Black (0), or White (255).",
         ("normal_scale", true) => "Multiplicador de profundidad del mapa normal (controla qué tan pronunciado se calcula el relieve).",
         ("normal_scale", false) => "Normal vector slope/intensity multiplier.",
         _ => "",
@@ -4295,7 +4405,15 @@ fn render_vtf_properties(
                         }
                         row(ui, "Mipmaps:", format!("{}", t.mipmap_count));
                         row(ui, if es { "Cuadros:" } else { "Frames:" }, format!("{}", t.frames));
-                        row(ui, if es { "Caras (Cubemap):" } else { "Cubemap faces:" }, format!("{}", t.face_count()));
+                        row(
+                            ui,
+                            if es { "Caras (Cubemap):" } else { "Cubemap faces:" },
+                            if t.has_spheremap {
+                                format!("{} (+ SphereMap)", t.face_count())
+                            } else {
+                                format!("{}", t.face_count())
+                            },
+                        );
                         row(ui, if es { "Cuadro inicial:" } else { "Start frame:" }, format!("{}", t.start_frame));
                         row(ui, "Bump scale:", format!("{:.3}", t.bumpmap_scale));
                         row(
@@ -4315,6 +4433,18 @@ fn render_vtf_properties(
                             },
                         );
                         row(ui, "Flags (hex):", format!("0x{:08X}", t.flags));
+                        if !t.aux_chunk_sizes.is_empty() {
+                            row(ui, "AXC Chunks:", format!("{}", t.aux_chunk_sizes.len()));
+                        }
+                        if let Some(tso) = t.tso_flags {
+                            row(ui, "TSO Flags:", format!("0x{tso:08X}"));
+                        }
+                        if let Some(ref sh) = t.sheet_resource {
+                            row(ui, "Sheet (0x10):", format!("{} bytes", sh.len()));
+                        }
+                        if let Some(ref pcc) = t.pcc_resource {
+                            row(ui, "PCC (CRC/Sys):", format!("{} bytes", pcc.len()));
+                        }
                         if let Some((u, v)) = t.lod_clamp {
                             row(ui, "LOD Clamp (U/V):", format!("{u} / {v}"));
                         }

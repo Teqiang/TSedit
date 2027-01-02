@@ -2,7 +2,7 @@
 
 <img src="assets/tsedit_banner.jpg" alt="TSedit Banner" width="760" />
 
-# TSedit v0.6 (BETA) — Advanced VPK File Explorer
+# TSedit v0.7 — Advanced VPK File Explorer
 
 **Native high-performance Source Engine archive explorer, 3D model studio, texture editor, and VGUI toolkit built with Rust, C++17, and WebGPU/WGSL.**
 
@@ -11,13 +11,18 @@
 [![GitHub Release](https://img.shields.io/github/v/release/Teqiang/TSedit?include_prereleases&style=for-the-badge&color=success)](https://github.com/Teqiang/TSedit/releases)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=for-the-badge)](LICENSE)
 
-[Downloads](https://github.com/Teqiang/TSedit/releases) • [What's New](#whats-new-in-tsedit-v06-beta) • [AddonInfo Format](#extended-addoninfotxt--addonvideogif-system) • [Discord](https://discord.com/invite/vTC7KCt3BD) • [Ko-fi](https://ko-fi.com/teqiang) • [PayPal](https://paypal.me/TeqiangTest)
+[Downloads](https://github.com/Teqiang/TSedit/releases) • [What's New](#whats-new-in-tsedit-v07) • [AddonInfo Format](#extended-addoninfotxt--addonvideogif-system) • [Discord](https://discord.com/invite/vTC7KCt3BD) • [Ko-fi](https://ko-fi.com/teqiang) • [PayPal](https://paypal.me/TeqiangTest)
 
 </div>
 
 ---
 
-## What's New in TSedit v0.6 (BETA)
+## What's New in TSedit v0.7
+
+- **Native Source MDL Decompiler:** Right-click any `.mdl` -> *Extract...* to either extract raw binaries directly or decompile all detected roots (`.qc`, reference & LOD `.smd`s, `_physics.smd`, `_anims/*.smd`, `.vta`, `.vrd`).
+- **Advanced Image Studio & Properties:** Dedicated Rust viewer for `.png`, `.jpg`, `.gif`, `.raw`, `.dng`, `.tiff`, `.hdr`, `.exr`, `.svg`, `.webp`, `.qoi` with zoom loupe, live pixel probe, RGB histogram, dominant color palette, EXIF/PNG metadata inspection, frame playback, and preserved **Convert to VTF** workflow.
+- **Perfected Rust VTF Engine (7.0–7.6):** Supports VTF 7.6 AXC (Deflate/Zstd), BC7/BC6H/BC4/BC5/ATI1N/ATI2N/float formats, Sinc/Bessel/Hanning/Hamming/Blackman/NICE filters, DuDv kernel, normal mip renormalization, Distance Field Alpha (SDF), and SphereMap 7th face.
+- **Explorer Media Filters, `VideoPreview`, Neutral `pak01_000.vpk` & Merge VPK (`pak01_dir.vpk`):** Filter assets quickly inside the Explorer menu by format (`VIDEO`, `IMAGEN`, `AUDIO`, etc.), inspect/play videos, create instant 0 MB single-file `pak01_000.vpk` (v2) archives, merge multiple VPKs with size-priority + `_copy` tie handling, multi-select (`Ctrl+Click`) drag & extract to folder, configurable Rust archive extraction & checksum validation, and perceptual OKLab surfaces across **Windows & Linux**.
 
 - **Native 32-bit (x32) & 64-bit (x64) PC Support:** Added full Windows 32-bit (`x32`) builds alongside 64-bit (`x64`) with `/LARGEADDRESSAWARE` (up to 4 GB virtual address space on 64-bit hosts / 3 GB on 32-bit Windows), 32-bit Steam/Source game auto-discovery (`Program Files\Steam`), 32-bit `wgpu` compatibility, and static Windows 7 MASM IAT shims (`assets/win7_compat_x86.asm`). Both **32-bit (x32)** and **64-bit (x64)** portable EXEs and installers run on **Windows 7 (SP1), Windows 10, and Windows 11** with zero external runtime DLLs.
 - **Studio Charcoal UI Redesign & Custom Format Icons:** Matte dark studio theme (`#1D1F21` / `#26292C` / `#3A3E42` with crisp `#E0853A` accent highlights), custom Hammer++ icon for `.bsp` maps, custom particle icon for `.pcf` files, and clean image viewing without VTF prompts on `.png`/`.jpg`/`.gif` assets.
@@ -165,17 +170,18 @@ Creators can copy this updated `addoninfo.txt` template into their VPK mods so T
 | `crates/vpkedit-core` | **Rust** | VPK/BSP/MDL/VTF/DMX/PE containers, KV1/`addoninfo` parser, Steam discovery & safe FFI bridge (`cpp_bridge.rs`) |
 | `crates/vpkedit-gui` | **Rust + WGSL** | GPU-accelerated `eframe`/`wgpu` studio UI, Workbench shaders (`assets/shaders/mdl.wgsl`), VTF/RES/3D editors & Discord RPC |
 | `crates/vpkedit-cli` | **Rust** | Command-line VPK inspection & packing (`tseditcli`) |
-| `crates/tsedit-installer` | **Rust** | Self-extracting Windows 7/10/11 (x32 & x64) & Linux portable setup (`TSedit-v0.6-BETA-Setup-Portable-x64.exe` / `TSedit-v0.6-BETA-Setup-Portable-x32.exe`) |
+| `crates/tsedit-installer` | **Rust** | Self-extracting Windows 7/10/11 (x32 & x64) & Linux portable setup (`TSedit-v0.7-Setup-Portable-x64.exe` / `TSedit-v0.7-Setup-Portable-x32.exe`) |
 
 ---
 
 ## Downloads
 
 Grab the latest pre-built binaries directly from **[GitHub Releases](https://github.com/Teqiang/TSedit/releases)**:
-- `TSedit-v0.6-BETA-Setup-Portable-x64.exe` — All-in-one installer / portable launcher for Windows 7 / 10 / 11 (64-bit x64).
-- `TSedit-v0.6-BETA-Setup-Portable-x32.exe` — All-in-one installer / portable launcher for Windows 7 / 10 / 11 (32-bit x32).
-- `TSedit-v0.6-BETA-Windows-x64-Portable.zip` — Standalone portable archive (64-bit x64).
-- `TSedit-v0.6-BETA-Windows-x32-Portable.zip` — Standalone portable archive (32-bit x32).
+- `TSedit-v0.7-Setup-Portable-x64.exe` — All-in-one installer / portable launcher for Windows 7 / 10 / 11 (64-bit x64).
+- `TSedit-v0.7-Setup-Portable-x32.exe` — All-in-one installer / portable launcher for Windows 7 / 10 / 11 (32-bit x32).
+- `TSedit-v0.7-Windows-x64-Portable.zip` — Standalone portable archive (64-bit x64).
+- `TSedit-v0.7-Windows-x32-Portable.zip` — Standalone portable archive (32-bit x32).
+- `tsedit-v0.7-linux-x64.tar.gz` — Native Linux x64 release (`tsedit`, `tseditcli`, `tsedit-installer`).
 
 ---
 
@@ -217,4 +223,4 @@ TSedit is released under the **MIT License** ([LICENSE](LICENSE)). All Rust, C++
 
 Special thanks to the Source Engine modding community projects whose format documentation and workflows inspired TSedit:
 - **[VPKEdit](https://github.com/craftablescience/VPKEdit)** (*craftablescience*, MIT License) — Core VPK architecture reference and inspiration for TSedit
-- **Source Particle Editor** (*nbc66*, MIT), **Soundcraft** (MIT), **SourceIO** (*REDxEYE*, MIT), **Photocraft**, **Crowbar** (*ZeqMacaw*), **VTFLib** / **VTFEdit Reloaded**, **VIDE**, and **BSPSource** (*ata4*) — Format specifications & workflow references
+- **Source Particle Editor** (*nbc66*, MIT), **Soundcraft** (MIT), **SourceIO** (*REDxEYE*, MIT), **Photocraft**, **VIDE**, and **BSPSource** (*ata4*) — Format specifications & workflow references

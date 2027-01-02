@@ -351,14 +351,6 @@ impl AppLanguage {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-pub enum MonitorConsent {
-    #[default]
-    NotAsked,
-    Accepted,
-    PrivateHidden,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub enum DirViewMode {
     ExtraLargeIcons,
     LargeIcons,
@@ -391,10 +383,11 @@ pub struct AppOptions {
     pub discord_privacy: DiscordPrivacyMode,
     pub discord_locale: DiscordLocale,
     pub discord_client_id: String,
-    pub monitor_consent: MonitorConsent,
-    pub monitor_share_enabled: bool,
-    pub monitor_alias: String,
-    pub monitor_relay_url: String,
+    // Archive extraction & package configuration
+    pub extract_overwrite_existing: bool,
+    pub extract_preserve_hierarchy: bool,
+    pub vpk_generate_md5_on_save: bool,
+    pub validate_crc_on_extract: bool,
 }
 
 impl Default for AppOptions {
@@ -418,10 +411,10 @@ impl Default for AppOptions {
             discord_privacy: DiscordPrivacyMode::VpkAndFile,
             discord_locale: DiscordLocale::Auto,
             discord_client_id: crate::discord_rpc::DEFAULT_DISCORD_APP_ID.to_string(),
-            monitor_consent: MonitorConsent::NotAsked,
-            monitor_share_enabled: false,
-            monitor_alias: String::new(),
-            monitor_relay_url: String::new(),
+            extract_overwrite_existing: true,
+            extract_preserve_hierarchy: false,
+            vpk_generate_md5_on_save: false,
+            validate_crc_on_extract: false,
         }
     }
 }

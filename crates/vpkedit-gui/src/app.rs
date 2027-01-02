@@ -2,8 +2,9 @@ use crate::asset_context::LinkedAssetContext;
 use crate::audio_preview::AudioPreview;
 use crate::bsp_preview::BspPreview;
 use crate::dialogs::{
-    default_pack_dialog, render_dialogs, DialogOutcome, DialogsState, EntryDialogState,
-    PackFileDialogOptions, RenameDialogState, SaveVpkPromptState, URL_DISCORD, URL_KOFI, URL_PAYPAL,
+    default_pack_dialog, render_dialogs, CreateFolderDialogState, DeleteVpkPromptState,
+    DialogOutcome, DialogsState, EntryDialogState, MdlExtractDialogState, PackFileDialogOptions,
+    RenameDialogState, SaveVpkPromptState, URL_DISCORD, URL_KOFI, URL_PAYPAL,
 };
 use crate::dir_preview::{DirAction, DirPreview};
 use crate::discord_rpc::{format_discord_details, format_discord_idle_state, DiscordRpcClient, DiscordRpcStatus};
@@ -12,9 +13,9 @@ use crate::dmx_preview::DmxPreview;
 use crate::hex_preview::HexPreview;
 use crate::i18n::tr;
 use crate::icons::{IconAtlas, IconKind};
-use crate::live_monitor::LiveMonitorReporter;
+use crate::image_preview::ImagePreview;
 use crate::mdl_preview::MdlPreview;
-use crate::options::{AppLanguage, AppOptions, AppTheme, DiscordLocale, DiscordPrivacyMode, MonitorConsent};
+use crate::options::{AppLanguage, AppOptions, AppTheme, DiscordLocale, DiscordPrivacyMode};
 use crate::pcf_preview::PcfPreview;
 use crate::res_preview::ResPreview;
 use crate::steam_art::{draw_steam_library_card, SteamArtCache, SteamCardAction};
@@ -31,6 +32,7 @@ use crate::theme::{
 use crate::tree::{EntryTree, ExplorerFilterSet, ExplorerFormat};
 use crate::updater::{UpdateCheckState, UpdateChecker, CURRENT_VERSION_STR, GITHUB_RELEASES_PAGE};
 use crate::vcrypt_preview::{VCryptAction, VCryptPreview};
+use crate::video_preview::VideoPreview;
 use eframe::egui;
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -49,11 +51,13 @@ enum ActivePreview {
     Text,
     Res,
     Texture,
+    Image,
     Mdl,
     Bsp,
     Hex,
     Dll,
     Audio,
+    Video,
     Dmx,
     Pcf,
     VCrypt,
@@ -92,6 +96,7 @@ struct WorkspaceTab {
     text_preview: TextPreview,
     res_preview: ResPreview,
     texture_preview: TexturePreview,
+    image_preview: ImagePreview,
     current_entry_path: String,
     saved_texture_drafts: HashMap<String, TexturePreview>,
     saved_res_drafts: HashMap<String, ResPreview>,
@@ -101,6 +106,7 @@ struct WorkspaceTab {
     hex_preview: HexPreview,
     dll_preview: DllPreview,
     audio_preview: AudioPreview,
+    video_preview: VideoPreview,
     dmx_preview: DmxPreview,
     pcf_preview: PcfPreview,
     vcrypt_preview: VCryptPreview,
@@ -127,6 +133,7 @@ impl WorkspaceTab {
             text_preview: TextPreview::new(),
             res_preview: ResPreview::new(),
             texture_preview: TexturePreview::new(),
+            image_preview: ImagePreview::new(),
             current_entry_path: String::new(),
             saved_texture_drafts: HashMap::new(),
             saved_res_drafts: HashMap::new(),
@@ -136,6 +143,7 @@ impl WorkspaceTab {
             hex_preview: HexPreview::new(),
             dll_preview: DllPreview::new(),
             audio_preview: AudioPreview::new(),
+            video_preview: VideoPreview::new(),
             dmx_preview: DmxPreview::new(),
             pcf_preview: PcfPreview::new(),
             vcrypt_preview: VCryptPreview::new(),
@@ -181,7 +189,12 @@ impl WorkspaceTab {
         if self.is_pack_read_only() {
             return false;
         }
-        self.modified
+        let non_empty_neutral = self
+            .pack
+            .as_ref()
+            .map(|p| !p.is_unsaved_neutral() || !p.entries().is_empty())
+            .unwrap_or(false);
+        (self.modified && non_empty_neutral)
             || self.texture_preview.has_unsaved_draft()
             || !self.saved_texture_drafts.is_empty()
             || !self.draft_vtf_bytes.is_empty()
@@ -350,7 +363,7 @@ impl WorkspaceTab {
             self.nav_index = self.nav_history.len() - 1;
         }
         self.nav_path_input = clean.clone();
-        self.tree.selected_path = Some(clean.clone());
+        self.tree.set_single_selection(&clean);
 
         if let Some(dir_node) = self.tree.root.find_dir(&clean) {
             self.audio_preview.stop();
@@ -383,18 +396,7 @@ impl WorkspaceTab {
         }
 
         if ext == ".bsp" {
-            if matches!(ext.as_str(), ".dll" | ".exe" | ".asi" | ".so") {
             match pack.read_entry(&clean) {
-                Ok(bytes) => {
-                    self.dll_preview.load(&clean, bytes, pack.is_read_only());
-                    self.active_preview = ActivePreview::Dll;
-                }
-                Err(e) => self.show_error_preview(&format!("Failed to load DLL/PE: {e}")),
-            }
-            return;
-        }
-
-        match pack.read_entry(&clean) {
                 Ok(bytes) => {
                     self.bsp_preview.load_bytes(&clean, &bytes, Some(pack), self.linked_assets.as_ref());
                     self.active_preview = ActivePreview::Bsp;
@@ -404,19 +406,34 @@ impl WorkspaceTab {
             return;
         }
 
-        if matches!(ext.as_str(), ".wav" | ".mp3" | ".ogg" | ".flac") {
-            if matches!(ext.as_str(), ".dll" | ".exe" | ".asi" | ".so") {
+        if matches!(
+            ext.as_str(),
+            ".bik"
+                | ".bk2"
+                | ".webm"
+                | ".mp4"
+                | ".m4v"
+                | ".avi"
+                | ".mov"
+                | ".mkv"
+                | ".wmv"
+                | ".flv"
+                | ".ogv"
+                | ".mpg"
+                | ".mpeg"
+        ) {
             match pack.read_entry(&clean) {
                 Ok(bytes) => {
-                    self.dll_preview.load(&clean, bytes, pack.is_read_only());
-                    self.active_preview = ActivePreview::Dll;
+                    self.video_preview.load(ctx, &clean, bytes);
+                    self.active_preview = ActivePreview::Video;
                 }
-                Err(e) => self.show_error_preview(&format!("Failed to load DLL/PE: {e}")),
+                Err(e) => self.show_error_preview(&format!("Failed to load video: {e}")),
             }
             return;
         }
 
-        match pack.read_entry(&clean) {
+        if matches!(ext.as_str(), ".wav" | ".mp3" | ".ogg" | ".flac") {
+            match pack.read_entry(&clean) {
                 Ok(bytes) => {
                     self.audio_preview.load(&clean, bytes);
                     self.active_preview = ActivePreview::Audio;
@@ -485,18 +502,7 @@ impl WorkspaceTab {
                 self.active_preview = ActivePreview::Texture;
                 return;
             }
-            if matches!(ext.as_str(), ".dll" | ".exe" | ".asi" | ".so") {
             match pack.read_entry(&clean) {
-                Ok(bytes) => {
-                    self.dll_preview.load(&clean, bytes, pack.is_read_only());
-                    self.active_preview = ActivePreview::Dll;
-                }
-                Err(e) => self.show_error_preview(&format!("Failed to load DLL/PE: {e}")),
-            }
-            return;
-        }
-
-        match pack.read_entry(&clean) {
                 Ok(bytes) => {
                     self.texture_preview.load_vtf(ctx, &bytes);
                     self.texture_preview.set_source_meta(&clean, bytes.len());
@@ -508,18 +514,7 @@ impl WorkspaceTab {
         }
 
         if ext == ".ppl" {
-            if matches!(ext.as_str(), ".dll" | ".exe" | ".asi" | ".so") {
             match pack.read_entry(&clean) {
-                Ok(bytes) => {
-                    self.dll_preview.load(&clean, bytes, pack.is_read_only());
-                    self.active_preview = ActivePreview::Dll;
-                }
-                Err(e) => self.show_error_preview(&format!("Failed to load DLL/PE: {e}")),
-            }
-            return;
-        }
-
-        match pack.read_entry(&clean) {
                 Ok(bytes) => {
                     self.texture_preview.load_ppl(ctx, &bytes);
                     self.texture_preview.set_source_meta(&clean, bytes.len());
@@ -544,54 +539,36 @@ impl WorkspaceTab {
             return;
         }
 
-        if ext == ".svg" {
-            if matches!(ext.as_str(), ".dll" | ".exe" | ".asi" | ".so") {
-            match pack.read_entry(&clean) {
-                Ok(bytes) => {
-                    self.dll_preview.load(&clean, bytes, pack.is_read_only());
-                    self.active_preview = ActivePreview::Dll;
-                }
-                Err(e) => self.show_error_preview(&format!("Failed to load DLL/PE: {e}")),
-            }
-            return;
-        }
-
-        match pack.read_entry(&clean) {
-                Ok(bytes) => {
-                    self.texture_preview.load_svg(ctx, &bytes);
-                    self.texture_preview.set_source_meta(&clean, bytes.len());
-                    self.active_preview = ActivePreview::Texture;
-                }
-                Err(e) => self.show_error_preview(&format!("Failed to load SVG: {e}")),
-            }
-            return;
-        }
-
         if matches!(
             ext.as_str(),
-            ".png" | ".jpg" | ".jpeg" | ".jfif" | ".tga" | ".bmp" | ".gif" | ".webp" | ".hdr" | ".qoi" | ".ppm" | ".pgm" | ".ico" | ".exr"
+            ".png"
+                | ".jpg"
+                | ".jpeg"
+                | ".jfif"
+                | ".tga"
+                | ".bmp"
+                | ".gif"
+                | ".webp"
+                | ".hdr"
+                | ".exr"
+                | ".ico"
+                | ".svg"
+                | ".tif"
+                | ".tiff"
+                | ".raw"
+                | ".dng"
+                | ".cr2"
+                | ".nef"
+                | ".arw"
+                | ".qoi"
+                | ".ppm"
+                | ".pgm"
+                | ".pnm"
         ) {
-            if let Some(restored) = self.saved_texture_drafts.remove(&clean.to_ascii_lowercase()) {
-                self.texture_preview = restored;
-                self.active_preview = ActivePreview::Texture;
-                return;
-            }
-            if matches!(ext.as_str(), ".dll" | ".exe" | ".asi" | ".so") {
             match pack.read_entry(&clean) {
                 Ok(bytes) => {
-                    self.dll_preview.load(&clean, bytes, pack.is_read_only());
-                    self.active_preview = ActivePreview::Dll;
-                }
-                Err(e) => self.show_error_preview(&format!("Failed to load DLL/PE: {e}")),
-            }
-            return;
-        }
-
-        match pack.read_entry(&clean) {
-                Ok(bytes) => {
-                    self.texture_preview.load_image(ctx, &bytes);
-                    self.texture_preview.set_source_meta(&clean, bytes.len());
-                    self.active_preview = ActivePreview::Texture;
+                    self.image_preview.load(ctx, &clean, bytes);
+                    self.active_preview = ActivePreview::Image;
                 }
                 Err(e) => self.show_error_preview(&format!("Failed to load image: {e}")),
             }
@@ -720,13 +697,9 @@ pub struct VpkEditApp {
     pending_pack_load: Option<PendingPackLoad>,
     pending_open_queue: std::collections::VecDeque<PathBuf>,
     discord_rpc: DiscordRpcClient,
-    last_discord_presence: (bool, bool, String, String, String),
+    last_discord_presence: (bool, String, String, String),
     discord_config_open: bool,
     discord_client_id_draft: String,
-    live_monitor: LiveMonitorReporter,
-    monitor_config_open: bool,
-    monitor_alias_draft: String,
-    monitor_relay_draft: String,
     updater: UpdateChecker,
 }
 
@@ -759,17 +732,11 @@ impl VpkEditApp {
             });
         }
 
-        let passive_discord_identity =
-            options.monitor_consent == MonitorConsent::Accepted && options.monitor_share_enabled;
         let discord_rpc = DiscordRpcClient::start(
             options.discord_rpc_enabled,
-            passive_discord_identity,
             options.discord_client_id.clone(),
         );
         let discord_client_id_draft = options.discord_client_id.clone();
-        let monitor_alias_draft = options.monitor_alias.clone();
-        let monitor_relay_draft = options.monitor_relay_url.clone();
-        let live_monitor = LiveMonitorReporter::start();
 
         let mut app = Self {
             options,
@@ -794,13 +761,9 @@ impl VpkEditApp {
             pending_pack_load: None,
             pending_open_queue: std::collections::VecDeque::new(),
             discord_rpc,
-            last_discord_presence: (false, false, String::new(), String::new(), String::new()),
+            last_discord_presence: (false, String::new(), String::new(), String::new()),
             discord_config_open: false,
             discord_client_id_draft,
-            live_monitor,
-            monitor_config_open: false,
-            monitor_alias_draft,
-            monitor_relay_draft,
             updater: UpdateChecker::new(),
         };
 
@@ -1162,25 +1125,140 @@ impl VpkEditApp {
     }
 
     fn save_pack(&mut self, save_as: bool) {
-        let target = if save_as {
+        let is_neutral = self.tab().pack.as_ref().map(|p| p.is_unsaved_neutral()).unwrap_or(false);
+        let is_vpk_kind = self
+            .tab()
+            .pack
+            .as_ref()
+            .map(|p| matches!(p.kind(), PackFileKind::Vpk | PackFileKind::Fpx))
+            .unwrap_or(false);
+        let target = if is_neutral || (save_as && is_vpk_kind) {
+            let def_name = self
+                .tab()
+                .pack
+                .as_ref()
+                .map(|p| p.truncated_filename())
+                .unwrap_or_else(|| "pak01_000.vpk".to_string());
+            let mut fd = rfd::FileDialog::new()
+                .add_filter("VPK", &["vpk"])
+                .set_file_name(&def_name);
+            if let Some(p) = self.tab().pack.as_ref().and_then(|pk| pk.file_path().parent()) {
+                if !p.as_os_str().is_empty() && p.is_dir() {
+                    fd = fd.set_directory(p);
+                }
+            }
+            fd.save_file()
+        } else if save_as {
             rfd::FileDialog::new().pick_folder()
         } else {
             None
         };
-        if save_as && target.is_none() {
+        if (is_neutral || save_as) && target.is_none() {
             return;
         }
+        let gen_md5 = self.options.vpk_generate_md5_on_save;
         let tab = self.tab_mut();
         tab.flush_pending_editor_drafts_into_pack();
         let Some(ref mut pack) = tab.pack else { return };
-        match pack.bake(target.as_deref(), &BakeOptions::default(), &mut |_, _, _| {}) {
+        let bake_opts = BakeOptions {
+            vpk_generate_md5_entries: gen_md5,
+            ..Default::default()
+        };
+        match pack.bake(target.as_deref(), &bake_opts, &mut |_, _, _| {}) {
             Ok(()) => {
                 tab.modified = false;
                 tab.tree.rebuild(pack);
                 tab.status_text = format!("Loaded {}", pack.status_summary());
+                let saved_path = pack.file_path().to_string_lossy().to_string();
+                self.options.push_recent(&saved_path);
             }
             Err(e) => {
                 self.dialogs.info_message = Some(("Save Error".into(), format!("Could not save: {e}")));
+            }
+        }
+    }
+
+    fn open_neutral_vpk_tab(&mut self, ctx: &egui::Context) {
+        if self.tab().pack.is_some() {
+            self.add_empty_tab();
+        }
+        let pack = PackFile::new_neutral_vpk(2, true, "pak01_000.vpk");
+        let linked_assets = LinkedAssetContext::discover_for_pack(None, Some(&pack));
+        let tab = self.tab_mut();
+        tab.pack = Some(pack);
+        tab.linked_assets = Some(linked_assets);
+        if let Some(ref pk) = tab.pack {
+            tab.tree.rebuild(pk);
+            tab.dir_preview.set_dir(ctx, "", &tab.tree.root, pk);
+            tab.status_text = pk.status_summary();
+        }
+        tab.modified = false;
+        tab.active_preview = ActivePreview::Dir;
+        tab.current_entry_path.clear();
+        tab.nav_history = vec![String::new()];
+        tab.nav_index = 0;
+        tab.nav_path_input.clear();
+    }
+
+    fn merge_vpk_files_flow(&mut self, ctx: &egui::Context) {
+        let es = self.options.language.resolve() == AppLanguage::Spanish;
+        let Some(files) = rfd::FileDialog::new()
+            .set_title(if es {
+                "Seleccionar archivos VPK para combinar"
+            } else {
+                "Select VPK Files to Merge"
+            })
+            .add_filter("Valve VPK", &["vpk"])
+            .pick_files()
+        else {
+            return;
+        };
+        if files.is_empty() {
+            return;
+        }
+        let mut save_dlg = rfd::FileDialog::new()
+            .set_title(if es {
+                "Guardar VPK combinado"
+            } else {
+                "Save Merged VPK"
+            })
+            .add_filter("Valve VPK", &["vpk"])
+            .set_file_name("pak01_dir.vpk");
+        if let Some(dir) = files.first().and_then(|p| p.parent()) {
+            save_dlg = save_dlg.set_directory(dir);
+        }
+        let Some(out_path) = save_dlg.save_file() else {
+            return;
+        };
+
+        match vpkedit_core::pack::vpk::merge_vpk_files(&files, &out_path) {
+            Ok(rep) => {
+                self.load_path(ctx, &rep.output_path, None);
+                self.dialogs.info_message = Some((
+                    if es { "Combinación VPK completada" } else { "VPK Merge Complete" }.into(),
+                    if es {
+                        format!(
+                            "Se combinaron {} archivos VPK en:\n{}\n\n• Entradas finales: {}\n• Sobreescritos por mayor peso: {}\n• Duplicados igual peso con _copy: {}",
+                            rep.total_source_vpks,
+                            rep.output_path.display(),
+                            rep.total_written_entries,
+                            rep.overwritten_by_larger_count,
+                            rep.equal_size_copy_count,
+                        )
+                    } else {
+                        format!(
+                            "Merged {} VPK archives into:\n{}\n\n• Final entries: {}\n• Overwritten by larger size: {}\n• Equal-size _copy duplicates: {}",
+                            rep.total_source_vpks,
+                            rep.output_path.display(),
+                            rep.total_written_entries,
+                            rep.overwritten_by_larger_count,
+                            rep.equal_size_copy_count,
+                        )
+                    },
+                ));
+            }
+            Err(e) => {
+                self.dialogs.info_message = Some(("Error".into(), format!("VPK merge failed: {e}")));
             }
         }
     }
@@ -1310,6 +1388,28 @@ impl VpkEditApp {
                             tab.draft_vtf_bytes.insert(new_base.to_ascii_lowercase(), b);
                         }
                         moved_last = Some(new_base);
+                    } else {
+                        let had_vdir = tab.tree.virtual_dirs.contains(src_path)
+                            || tab.tree.virtual_dirs.iter().any(|v| v.starts_with(&dir_prefix));
+                        if had_vdir {
+                            let updated: std::collections::BTreeSet<String> = tab
+                                .tree
+                                .virtual_dirs
+                                .iter()
+                                .map(|v| {
+                                    if v == src_path {
+                                        new_base.clone()
+                                    } else if let Some(suf) = v.strip_prefix(&dir_prefix) {
+                                        format!("{new_base}/{suf}")
+                                    } else {
+                                        v.clone()
+                                    }
+                                })
+                                .collect();
+                            tab.tree.virtual_dirs = updated;
+                            any_moved = true;
+                            moved_last = Some(new_base);
+                        }
                     }
                 }
                 if any_moved {
@@ -1341,33 +1441,114 @@ impl VpkEditApp {
             match act {
                 DirAction::OpenItem(p) => self.tab_mut().select_path(ctx, &p, true),
                 DirAction::ExtractFile(p) => {
-                    if let Some(ref pack) = self.tab().pack {
+                    if p.to_ascii_lowercase().ends_with(".mdl") {
+                        self.open_mdl_extract_modal(&p);
+                    } else if let Some(ref pack) = self.tab().pack {
+                        let es = self.options.language.resolve() == AppLanguage::Spanish;
+                        let opts = vpkedit_core::archive_ops::ArchiveExtractOptions {
+                            overwrite_existing: self.options.extract_overwrite_existing,
+                            preserve_hierarchy: self.options.extract_preserve_hierarchy,
+                            validate_crc32: self.options.validate_crc_on_extract,
+                        };
                         let fname = Path::new(&p).file_name().and_then(|s| s.to_str()).unwrap_or("file");
                         if let Some(dest) = rfd::FileDialog::new().set_file_name(fname).save_file() {
-                            if let Err(e) = pack.extract_entry(&p, &dest) {
-                                self.dialogs.info_message = Some(("Error".into(), e.to_string()));
+                            match vpkedit_core::archive_ops::extract_single_with_options(pack, &p, &dest, opts) {
+                                Ok(rep) => {
+                                    if !rep.crc_mismatches.is_empty() || rep.failed_files > 0 {
+                                        self.dialogs.info_message = Some((
+                                            if es { "Extracción con avisos" } else { "Extraction Notice" }.into(),
+                                            if es {
+                                                format!(
+                                                    "Extraídos: {} | Omitidos: {} | Fallos: {} | Errores CRC32: {}",
+                                                    rep.extracted_files, rep.skipped_existing, rep.failed_files, rep.crc_mismatches.len()
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Extracted: {} | Skipped: {} | Failed: {} | CRC32 errors: {}",
+                                                    rep.extracted_files, rep.skipped_existing, rep.failed_files, rep.crc_mismatches.len()
+                                                )
+                                            },
+                                        ));
+                                    }
+                                }
+                                Err(e) => {
+                                    self.dialogs.info_message = Some(("Error".into(), e.to_string()));
+                                }
                             }
                         }
                     }
                 }
                 DirAction::ExtractDir(d) => {
                     if let Some(ref pack) = self.tab().pack {
+                        let es = self.options.language.resolve() == AppLanguage::Spanish;
+                        let opts = vpkedit_core::archive_ops::ArchiveExtractOptions {
+                            overwrite_existing: self.options.extract_overwrite_existing,
+                            preserve_hierarchy: self.options.extract_preserve_hierarchy,
+                            validate_crc32: self.options.validate_crc_on_extract,
+                        };
                         if let Some(dest) = rfd::FileDialog::new().pick_folder() {
-                            if d.is_empty() {
-                                let out = dest.join(pack.file_stem());
-                                let _ = pack.extract_all(&out);
+                            let target_root = if d.is_empty() {
+                                dest.join(pack.file_stem())
                             } else {
-                                let _ = pack.extract_directory(&d, &dest);
+                                dest
+                            };
+                            match vpkedit_core::archive_ops::extract_directory_with_options(pack, &d, &target_root, opts) {
+                                Ok(rep) => {
+                                    if !rep.crc_mismatches.is_empty() || rep.skipped_existing > 0 || rep.failed_files > 0 {
+                                        self.dialogs.info_message = Some((
+                                            if es { "Extracción completada" } else { "Extraction Complete" }.into(),
+                                            if es {
+                                                format!(
+                                                    "Extraídos: {} archivo(s)\nOmitidos (ya existentes): {}\nFallidos: {}\nErrores CRC32: {}",
+                                                    rep.extracted_files, rep.skipped_existing, rep.failed_files, rep.crc_mismatches.len()
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Extracted: {} file(s)\nSkipped (existing): {}\nFailed: {}\nCRC32 errors: {}",
+                                                    rep.extracted_files, rep.skipped_existing, rep.failed_files, rep.crc_mismatches.len()
+                                                )
+                                            },
+                                        ));
+                                    }
+                                }
+                                Err(e) => {
+                                    self.dialogs.info_message = Some(("Error".into(), e.to_string()));
+                                }
                             }
                         }
                     }
                 }
                 DirAction::ExtractSelected(paths) => {
+                    let es = self.options.language.resolve() == AppLanguage::Spanish;
+                    let opts = vpkedit_core::archive_ops::ArchiveExtractOptions {
+                        overwrite_existing: self.options.extract_overwrite_existing,
+                        preserve_hierarchy: self.options.extract_preserve_hierarchy,
+                        validate_crc32: self.options.validate_crc_on_extract,
+                    };
                     if let Some(ref pack) = self.tab().pack {
                         if let Some(dest) = rfd::FileDialog::new().pick_folder() {
-                            for p in paths {
-                                let fname = Path::new(&p).file_name().unwrap_or_default();
-                                let _ = pack.extract_entry(&p, &dest.join(fname));
+                            match vpkedit_core::archive_ops::extract_selection_with_options(pack, &paths, &dest, opts) {
+                                Ok(rep) => {
+                                    if !rep.crc_mismatches.is_empty() || rep.skipped_existing > 0 || rep.extracted_files > 0 || rep.failed_files > 0 {
+                                        self.dialogs.info_message = Some((
+                                            if es { "Extracción completada" } else { "Extraction Complete" }.into(),
+                                            if es {
+                                                format!(
+                                                    "Extraídos: {} archivo(s)\nOmitidos (ya existentes): {}\nFallidos: {}\nErrores CRC32: {}",
+                                                    rep.extracted_files, rep.skipped_existing, rep.failed_files, rep.crc_mismatches.len()
+                                                )
+                                            } else {
+                                                format!(
+                                                    "Extracted: {} file(s)\nSkipped (existing): {}\nFailed: {}\nCRC32 errors: {}",
+                                                    rep.extracted_files, rep.skipped_existing, rep.failed_files, rep.crc_mismatches.len()
+                                                )
+                                            },
+                                        ));
+                                    }
+                                }
+                                Err(e) => {
+                                    self.dialogs.info_message = Some(("Error".into(), e.to_string()));
+                                }
                             }
                         }
                     }
@@ -1455,6 +1636,44 @@ impl VpkEditApp {
                                     chunk_size: None,
                                 });
                             }
+                        }
+                    }
+                }
+                DirAction::CreateFolder(parent_dir) => {
+                    if self.tab().pack.is_some() {
+                        let default_name = if self.options.language.resolve() == AppLanguage::Spanish {
+                            "nueva_carpeta"
+                        } else {
+                            "new_folder"
+                        };
+                        self.dialogs.create_folder_dialog = Some(CreateFolderDialogState {
+                            parent_dir: parent_dir.trim_matches('/').to_string(),
+                            folder_name: default_name.to_string(),
+                        });
+                    }
+                }
+                DirAction::DeleteActiveVpk => {
+                    if let Some(ref pack) = self.tab().pack {
+                        let filename = pack.truncated_filename();
+                        if pack.is_unsaved_neutral() || !pack.file_path().exists() {
+                            self.dialogs.confirm_delete_vpk = Some(DeleteVpkPromptState {
+                                filename,
+                                disk_path: None,
+                                has_sibling_chunks: false,
+                            });
+                        } else {
+                            let path = pack.file_path().to_path_buf();
+                            let has_sibling_chunks = path
+                                .file_name()
+                                .and_then(|n| n.to_str())
+                                .map(|n| n.to_ascii_lowercase().ends_with("_dir.vpk"))
+                                .unwrap_or(false)
+                                && !find_vpk_sibling_chunks(&path).is_empty();
+                            self.dialogs.confirm_delete_vpk = Some(DeleteVpkPromptState {
+                                filename,
+                                disk_path: Some(path),
+                                has_sibling_chunks,
+                            });
                         }
                     }
                 }
@@ -1558,23 +1777,43 @@ impl VpkEditApp {
         let prev_mod = self.tab().modified;
         let mut snaps = Vec::new();
         let tab = self.tab_mut();
+        let mut any_virtual_removed = false;
         if let Some(ref mut pack) = tab.pack {
             for p in paths {
-                if is_dir {
-                    snaps.extend(Self::snapshot_dir(pack, p));
-                    let _ = pack.remove_directory(p);
-                } else {
+                let clean_p = p.trim_matches('/');
+                let prefix = format!("{clean_p}/");
+                if is_dir || tab.tree.virtual_dirs.iter().any(|v| v == clean_p || v.starts_with(&prefix)) {
+                    let before_len = tab.tree.virtual_dirs.len();
+                    tab.tree
+                        .virtual_dirs
+                        .retain(|v| v != clean_p && !v.starts_with(&prefix));
+                    if tab.tree.virtual_dirs.len() != before_len {
+                        any_virtual_removed = true;
+                    }
+                }
+                if pack.find_entry(p).is_some() && !is_dir {
                     snaps.push(Self::snapshot_entry(pack, p));
                     let _ = pack.remove_entry(p);
+                } else {
+                    let has_dir = pack.entries().keys().any(|k| k.starts_with(&prefix));
+                    if has_dir {
+                        snaps.extend(Self::snapshot_dir(pack, p));
+                        let _ = pack.remove_directory(p);
+                    } else if pack.find_entry(p).is_some() {
+                        snaps.push(Self::snapshot_entry(pack, p));
+                        let _ = pack.remove_entry(p);
+                    }
                 }
             }
-            tab.modified = true;
-            tab.tree.rebuild(pack);
-            let cur = tab.dir_preview.current_path.clone();
-            if tab.tree.root.has_path(&cur) {
-                tab.select_path(ctx, &cur, false);
-            } else {
-                tab.select_path(ctx, "", false);
+            if !snaps.is_empty() || any_virtual_removed {
+                tab.modified = true;
+                tab.tree.rebuild(pack);
+                let cur = tab.dir_preview.current_path.clone();
+                if tab.tree.root.has_path(&cur) {
+                    tab.select_path(ctx, &cur, false);
+                } else {
+                    tab.select_path(ctx, "", false);
+                }
             }
         }
         if !snaps.is_empty() {
@@ -1746,7 +1985,12 @@ impl eframe::App for VpkEditApp {
         if self.viewer_fullscreen {
             let valid_preview = matches!(
                 self.tab().active_preview,
-                ActivePreview::Mdl | ActivePreview::Bsp | ActivePreview::Texture | ActivePreview::Res
+                ActivePreview::Mdl
+                    | ActivePreview::Bsp
+                    | ActivePreview::Texture
+                    | ActivePreview::Image
+                    | ActivePreview::Video
+                    | ActivePreview::Res
             );
             if !valid_preview || ctx.input(|i| i.key_pressed(egui::Key::Escape)) {
                 self.viewer_fullscreen = false;
@@ -1754,6 +1998,7 @@ impl eframe::App for VpkEditApp {
                 t.mdl_preview.reset_fullscreen_ui();
                 t.bsp_preview.reset_fullscreen_ui();
                 t.texture_preview.reset_fullscreen_ui();
+                t.image_preview.reset_fullscreen_ui();
                 t.res_preview.reset_fullscreen_ui();
                 if !self.app_fullscreen {
                     ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(false));
@@ -1837,9 +2082,9 @@ impl eframe::App for VpkEditApp {
         // Update window title
         let title = if let Some(ref p) = self.tab().pack {
             let star = if self.tab().has_unsaved_changes() { "*" } else { "" };
-            format!("TSedit v0.6 (BETA) - {}{star}", p.truncated_filename())
+            format!("TSedit v0.7 - {}{star}", p.truncated_filename())
         } else {
-            "TSedit v0.6 (BETA)".to_string()
+            "TSedit v0.7".to_string()
         };
         ctx.send_viewport_cmd(egui::ViewportCommand::Title(title));
 
@@ -1879,11 +2124,15 @@ impl eframe::App for VpkEditApp {
                                 ] {
                                     if color_menu_btn(ui, true, kind.display_name(), MenuColorIcon::Pack, icons).clicked() {
                                         ui.close_menu();
-                                        let d = default_pack_dialog(kind, false);
-                                        if matches!(kind, PackFileKind::Vpk | PackFileKind::Fpx | PackFileKind::Zip | PackFileKind::Bmz) {
-                                            self.dialogs.pack_options_dialog = Some(d);
+                                        if kind == PackFileKind::Vpk {
+                                            self.open_neutral_vpk_tab(ctx);
                                         } else {
-                                            self.create_pack_from_dialog(ctx, d);
+                                            let d = default_pack_dialog(kind, false);
+                                            if matches!(kind, PackFileKind::Fpx | PackFileKind::Zip | PackFileKind::Bmz) {
+                                                self.dialogs.pack_options_dialog = Some(d);
+                                            } else {
+                                                self.create_pack_from_dialog(ctx, d);
+                                            }
                                         }
                                     }
                                 }
@@ -1911,6 +2160,10 @@ impl eframe::App for VpkEditApp {
                                     }
                                 }
                             }) {}
+                            if color_menu_btn(ui, true, s.welcome_merge_vpk_btn, MenuColorIcon::PackFolder, icons).clicked() {
+                                ui.close_menu();
+                                self.merge_vpk_files_flow(ctx);
+                            }
                             if color_menu_btn(ui, true, &format!("{} (Ctrl+O)", s.menu_open), MenuColorIcon::Open, icons).clicked() {
                                 ui.close_menu();
                                 self.open_file_dialog(ctx);
@@ -2016,6 +2269,11 @@ impl eframe::App for VpkEditApp {
                                 self.handle_dir_actions(ctx, vec![DirAction::ExtractDir(String::new())]);
                             }
                             ui.separator();
+                            if color_menu_btn(ui, has_pack && !ro, s.menu_new_folder, MenuColorIcon::Steam, icons).clicked() {
+                                ui.close_menu();
+                                let cur = self.tab().dir_preview.current_path.clone();
+                                self.handle_dir_actions(ctx, vec![DirAction::CreateFolder(cur)]);
+                            }
                             if color_menu_btn(ui, has_pack && !ro, s.menu_add_file, MenuColorIcon::Import, icons).clicked() {
                                 ui.close_menu();
                                 let cur = self.tab().dir_preview.current_path.clone();
@@ -2087,18 +2345,6 @@ impl eframe::App for VpkEditApp {
                                 self.discord_config_open = true;
                                 ui.close_menu();
                             }
-                            let es_opt = self.options.language.resolve() == AppLanguage::Spanish;
-                            let mon_label = if es_opt {
-                                "Estado en Vivo / Privacidad..."
-                            } else {
-                                "Live Status / Privacy..."
-                            };
-                            if color_menu_btn(ui, true, mon_label, MenuColorIcon::Discord, icons).clicked() {
-                                self.monitor_alias_draft = self.options.monitor_alias.clone();
-                                self.monitor_relay_draft = self.options.monitor_relay_url.clone();
-                                self.monitor_config_open = true;
-                                ui.close_menu();
-                            }
                             color_submenu_row(ui, s.drpc_privacy, MenuColorIcon::Discord, icons, |ui| {
                                 let lang_now = self.options.language;
                                 for &pm in DiscordPrivacyMode::all() {
@@ -2119,6 +2365,67 @@ impl eframe::App for VpkEditApp {
                                     {
                                         self.options.save();
                                     }
+                                }
+                            });
+                            ui.separator();
+                            let es_pkg = self.options.language.resolve() == AppLanguage::Spanish;
+                            let pkg_title = if es_pkg {
+                                "Paquetes y Extracción"
+                            } else {
+                                "Packages & Extraction"
+                            };
+                            color_submenu_row(ui, pkg_title, MenuColorIcon::Settings, icons, |ui| {
+                                if ui
+                                    .checkbox(
+                                        &mut self.options.extract_overwrite_existing,
+                                        if es_pkg {
+                                            "Sobreescribir archivos existentes al extraer"
+                                        } else {
+                                            "Overwrite existing files on extract"
+                                        },
+                                    )
+                                    .changed()
+                                {
+                                    self.options.save();
+                                }
+                                if ui
+                                    .checkbox(
+                                        &mut self.options.extract_preserve_hierarchy,
+                                        if es_pkg {
+                                            "Conservar subcarpetas en extracción múltiple"
+                                        } else {
+                                            "Preserve folder hierarchy for multi-extract"
+                                        },
+                                    )
+                                    .changed()
+                                {
+                                    self.options.save();
+                                }
+                                if ui
+                                    .checkbox(
+                                        &mut self.options.validate_crc_on_extract,
+                                        if es_pkg {
+                                            "Verificar CRC32 durante la extracción"
+                                        } else {
+                                            "Validate CRC32 checksums on extract"
+                                        },
+                                    )
+                                    .changed()
+                                {
+                                    self.options.save();
+                                }
+                                if ui
+                                    .checkbox(
+                                        &mut self.options.vpk_generate_md5_on_save,
+                                        if es_pkg {
+                                            "Generar tabla MD5 al guardar VPK v2"
+                                        } else {
+                                            "Generate chunk MD5 table when saving VPK v2"
+                                        },
+                                    )
+                                    .changed()
+                                {
+                                    self.options.save();
                                 }
                             });
                             ui.separator();
@@ -2918,8 +3225,12 @@ impl eframe::App for VpkEditApp {
                         ui.separator();
                         let es_r = lang.resolve() == AppLanguage::Spanish;
                         let (drpc_label, drpc_col) = match self.discord_rpc.status() {
-                            DiscordRpcStatus::Connected(ref user) => (
-                                format!("Discord: @{user}"),
+                            DiscordRpcStatus::Connected => (
+                                if es_r {
+                                    "Discord: Activo".to_string()
+                                } else {
+                                    "Discord: Active".to_string()
+                                },
                                 HL_OK,
                             ),
                             DiscordRpcStatus::InvalidClientId(_) => (
@@ -3035,12 +3346,12 @@ impl eframe::App for VpkEditApp {
                                 tab.search_query.clear();
                             }
                         });
-                        ui.add_space(4.0);
+                        ui.add_space(3.0);
 
                         // Multi-select Format Filter Window opened from the 3-bars button
                         if self.explorer_filter_menu_open {
                             if let Some(btn_r) = filter_btn_rect {
-                                let popup_pos = egui::pos2((btn_r.right() - 150.0).max(8.0), btn_r.bottom() + 4.0);
+                                let popup_pos = egui::pos2((btn_r.right() - 210.0).max(8.0), btn_r.bottom() + 4.0);
                                 let area_resp = egui::Area::new(ui.id().with("explorer_format_filter_popup"))
                                     .fixed_pos(popup_pos)
                                     .order(egui::Order::Foreground)
@@ -3051,9 +3362,9 @@ impl eframe::App for VpkEditApp {
                                             .corner_radius(egui::CornerRadius::same(7))
                                             .inner_margin(egui::Margin::same(8))
                                             .show(ui, |ui| {
-                                                ui.set_min_width(136.0);
+                                                ui.set_min_width(196.0);
                                                 ui.vertical(|ui| {
-                                                    ui.spacing_mut().item_spacing.y = 3.0;
+                                                    ui.spacing_mut().item_spacing.y = 4.0;
                                                     let all_lbl = s.dmx_show_all_btn;
                                                     let all_on = tab.format_filter.is_all();
                                                     let all_btn = egui::Button::new(
@@ -3073,34 +3384,42 @@ impl eframe::App for VpkEditApp {
                                                         1.0_f32,
                                                         if all_on { accent_color(dark) } else { border_color(dark) },
                                                     ))
-                                                    .min_size(egui::vec2(126.0, 22.0));
+                                                    .min_size(egui::vec2(190.0, 22.0));
                                                     if ui.add(all_btn).clicked() {
                                                         tab.format_filter.clear_all();
                                                     }
 
-                                                    for &fmt in ExplorerFormat::ALL_FORMATS {
-                                                        let on = tab.format_filter.contains(fmt);
-                                                        let b = egui::Button::new(
-                                                            egui::RichText::new(fmt.label())
-                                                                .size(12.0)
-                                                                .color(if on { accent_color(dark) } else { text_primary(dark) }),
-                                                        )
-                                                        .fill(if on {
-                                                            if dark { HL_ACCENT_SOFT } else { egui::Color32::from_rgb(252, 237, 220) }
-                                                        } else if dark {
-                                                            HL_WELL
-                                                        } else {
-                                                            LT_WELL
-                                                        })
-                                                        .stroke(egui::Stroke::new(
-                                                            1.0_f32,
-                                                            if on { accent_color(dark) } else { border_color(dark) },
-                                                        ))
-                                                        .min_size(egui::vec2(126.0, 22.0));
-                                                        if ui.add(b).clicked() {
-                                                            tab.format_filter.toggle(fmt);
-                                                        }
-                                                    }
+                                                    egui::Grid::new("explorer_fmt_grid")
+                                                        .num_columns(2)
+                                                        .spacing([4.0, 4.0])
+                                                        .show(ui, |ui| {
+                                                            for (i, &fmt) in ExplorerFormat::ALL_FORMATS.iter().enumerate() {
+                                                                let on = tab.format_filter.contains(fmt);
+                                                                let b = egui::Button::new(
+                                                                    egui::RichText::new(fmt.label_for(lang))
+                                                                        .size(11.5)
+                                                                        .color(if on { accent_color(dark) } else { text_primary(dark) }),
+                                                                )
+                                                                .fill(if on {
+                                                                    if dark { HL_ACCENT_SOFT } else { egui::Color32::from_rgb(252, 237, 220) }
+                                                                } else if dark {
+                                                                    HL_WELL
+                                                                } else {
+                                                                    LT_WELL
+                                                                })
+                                                                .stroke(egui::Stroke::new(
+                                                                    1.0_f32,
+                                                                    if on { accent_color(dark) } else { border_color(dark) },
+                                                                ))
+                                                                .min_size(egui::vec2(92.0, 22.0));
+                                                                if ui.add(b).clicked() {
+                                                                    tab.format_filter.toggle(fmt);
+                                                                }
+                                                                if i % 2 == 1 {
+                                                                    ui.end_row();
+                                                                }
+                                                            }
+                                                        });
                                                 });
                                             });
                                     });
@@ -3165,7 +3484,8 @@ impl eframe::App for VpkEditApp {
 
         // Right Main Stage (Hallmark Console / Studio Surface)
         let mut trigger_open_file = false;
-        let mut trigger_from_folder = false;
+        let mut trigger_neutral_vpk = false;
+        let mut trigger_merge_vpk = false;
         let mut center_actions: Vec<DirAction> = Vec::new();
         let mut center_jump_entry: Option<String> = None;
         let mut pending_text_save: Option<(EntrySnapshot, Vec<u8>)> = None;
@@ -3352,12 +3672,15 @@ impl eframe::App for VpkEditApp {
                                 });
 
                             ui.add_space(12.0);
-                            ui.columns(2, |cols| {
-                                if draw_workbench_action_tile(&mut cols[0], s.welcome_open_btn, IconKind::Pack, &self.icons, dark).clicked() {
+                            ui.columns(3, |cols| {
+                                if draw_workbench_action_tile(&mut cols[0], s.welcome_open_btn, IconKind::Pack, None, &self.icons, dark).clicked() {
                                     trigger_open_file = true;
                                 }
-                                if draw_workbench_action_tile(&mut cols[1], s.welcome_create_vpk_btn, IconKind::Script, &self.icons, dark).clicked() {
-                                    trigger_from_folder = true;
+                                if draw_workbench_action_tile(&mut cols[1], s.welcome_create_vpk_btn, IconKind::Script, None, &self.icons, dark).clicked() {
+                                    trigger_neutral_vpk = true;
+                                }
+                                if draw_workbench_action_tile(&mut cols[2], s.welcome_merge_vpk_btn, IconKind::Folder, Some("vpk_merge"), &self.icons, dark).clicked() {
+                                    trigger_merge_vpk = true;
                                 }
                             });
 
@@ -3532,6 +3855,29 @@ impl eframe::App for VpkEditApp {
                             }
                         }
                     }
+                    ActivePreview::Image => {
+                        let entry_p = tab.current_entry_path.clone();
+                        tab.image_preview.ui(ui, lang, ro, &self.icons, &entry_p);
+                        if let Some((old_img_path, new_vtf_bytes)) = tab.image_preview.take_convert_vtf() {
+                            let new_vtf_path = match old_img_path.rsplit_once('.') {
+                                Some((stem, _)) => format!("{stem}.vtf"),
+                                None => format!("{old_img_path}.vtf"),
+                            };
+                            if let Some(ref mut pack) = tab.pack {
+                                if !old_img_path.eq_ignore_ascii_case(&new_vtf_path) {
+                                    let _ = pack.remove_entry(&old_img_path);
+                                }
+                                let _ = pack.add_entry_bytes(&new_vtf_path, new_vtf_bytes, EntryOptions::default());
+                                tab.saved_texture_drafts.remove(&old_img_path.to_ascii_lowercase());
+                                tab.draft_vtf_bytes.remove(&old_img_path.to_ascii_lowercase());
+                                tab.undo_stack.clear();
+                                tab.modified = true;
+                                tab.tree.rebuild(pack);
+                                tab.status_text = format!("{} ({})", pack.status_summary(), s.status_modified);
+                                tab.select_path(ctx, &new_vtf_path, true);
+                            }
+                        }
+                    }
                     ActivePreview::Mdl => {
                         let entry_p = tab.current_entry_path.clone();
                         tab.mdl_preview.ui(
@@ -3582,6 +3928,10 @@ impl eframe::App for VpkEditApp {
                         let entry_p = tab.current_entry_path.clone();
                         tab.audio_preview.ui(ui, lang, &self.icons, &entry_p);
                     }
+                    ActivePreview::Video => {
+                        let entry_p = tab.current_entry_path.clone();
+                        tab.video_preview.ui(ui, lang, &self.icons, &entry_p);
+                    }
                     ActivePreview::Dmx => {
                         let entry_p = tab.current_entry_path.clone();
                         tab.dmx_preview.ui(ui, lang, &self.icons, &entry_p);
@@ -3622,15 +3972,13 @@ impl eframe::App for VpkEditApp {
             ctx.send_viewport_cmd(egui::ViewportCommand::Fullscreen(true));
         }
 
-        // Sync live Discord Rich Presence (privacy modes + passive Discord ID when consented for Live Status)
+        // Sync Discord Rich Presence plugin
         {
             let d_locale = self.options.discord_locale;
             let details_base = format_discord_details(d_locale, lang).to_string();
             let idle_state = format_discord_idle_state(d_locale, lang).to_string();
             let effective_enabled = self.options.discord_rpc_enabled
                 && self.options.discord_privacy != DiscordPrivacyMode::Hidden;
-            let monitor_allowed =
-                self.options.monitor_consent == MonitorConsent::Accepted && self.options.monitor_share_enabled;
 
             let (active_vpk_name, active_file_name) = if let Some(ref pack) = self.tabs[self.active_tab].pack {
                 let t = &self.tabs[self.active_tab];
@@ -3663,202 +4011,22 @@ impl eframe::App for VpkEditApp {
             };
             let desired = (
                 effective_enabled,
-                monitor_allowed,
                 self.options.discord_client_id.clone(),
                 details_str,
                 state_str,
             );
             if desired != self.last_discord_presence {
                 self.discord_rpc
-                    .update(desired.0, desired.1, &desired.2, &desired.3, &desired.4);
+                    .update(desired.0, &desired.1, &desired.2, &desired.3);
                 self.last_discord_presence = desired;
-            }
-
-            let discord_user = self.discord_rpc.connected_username();
-            let has_discord = discord_user.is_some();
-            let resolved_user = discord_user.unwrap_or_else(|| {
-                let alias = self.options.monitor_alias.trim();
-                if alias.is_empty() {
-                    "Usuario TSedit".to_string()
-                } else {
-                    alias.to_string()
-                }
-            });
-            let mon_file = active_file_name.unwrap_or_else(|| {
-                if active_vpk_name.is_some() {
-                    "Explorando paquete".to_string()
-                } else {
-                    "Menú de inicio".to_string()
-                }
-            });
-            let mon_vpk = active_vpk_name.unwrap_or_default();
-            self.live_monitor.update(
-                monitor_allowed,
-                &self.options.monitor_relay_url,
-                &resolved_user,
-                has_discord,
-                &mon_file,
-                &mon_vpk,
-            );
-        }
-
-        // First-run explicit Privacy Policy consent popup for Live Activity Status
-        if self.options.monitor_consent == MonitorConsent::NotAsked {
-            let es = lang.resolve() == AppLanguage::Spanish;
-            egui::Window::new(if es {
-                "Política de Privacidad — Estado de Actividad"
-            } else {
-                "Privacy Policy — Live Activity Status"
-            })
-            .collapsible(false)
-            .resizable(false)
-            .min_width(480.0)
-            .max_width(480.0)
-            .anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO)
-            .show(ctx, |ui| {
-                ui.label(
-                    egui::RichText::new(if es {
-                        "TSedit solicita tu permiso antes de compartir tu actividad en línea."
-                    } else {
-                        "TSedit asks for your permission before sharing any live activity status."
-                    })
-                    .strong(),
-                );
-                ui.add_space(6.0);
-                well_frame(dark).inner_margin(egui::Margin::same(10)).show(ui, |ui| {
-                    ui.label(if es {
-                        "• Qué se comparte si aceptas: únicamente tu nombre de usuario (Discord o alias) y el nombre del archivo / VPK que estás editando (incluso si desactivas el plugin en tu perfil de Discord).\n• Qué NUNCA se envía: NO captura pantalla, NO sube archivos ni rutas locales."
-                    } else {
-                        "• Shared only if you accept: your username (Discord or alias) and the currently open file / VPK name (works even if Discord profile Rich Presence is turned off).\n• Never collected: NO screenshots, NO file contents, NO local folder paths."
-                    });
-                });
-                ui.add_space(10.0);
-                ui.horizontal(|ui| {
-                    if ui
-                        .add(crate::theme::accent_button(if es {
-                            "Aceptar y compartir nombre + archivo"
-                        } else {
-                            "Accept and share name + file"
-                        }))
-                        .clicked()
-                    {
-                        self.options.monitor_consent = MonitorConsent::Accepted;
-                        self.options.monitor_share_enabled = true;
-                        self.options.save();
-                    }
-                    if ui
-                        .add(ruled_button(
-                            if es {
-                                "Modo Privado (Nadie ve)"
-                            } else {
-                                "Private Mode (Nobody sees)"
-                            },
-                            dark,
-                        ))
-                        .clicked()
-                    {
-                        self.options.monitor_consent = MonitorConsent::PrivateHidden;
-                        self.options.monitor_share_enabled = false;
-                        self.options.save();
-                    }
-                });
-            });
-        }
-
-        if self.monitor_config_open {
-            let es = lang.resolve() == AppLanguage::Spanish;
-            let mut open = self.monitor_config_open;
-            egui::Window::new(if es {
-                "Estado en Vivo y Política de Privacidad"
-            } else {
-                "Live Status & Privacy Policy"
-            })
-            .collapsible(false)
-            .resizable(false)
-            .min_width(460.0)
-            .max_width(460.0)
-            .open(&mut open)
-            .show(ctx, |ui| {
-                ui.label(
-                    egui::RichText::new(if es {
-                        "Solo comparte tu nombre de usuario (Discord / alias) y el nombre del archivo abierto. Nunca captura pantalla ni archivos."
-                    } else {
-                        "Shares only your username (Discord / alias) and open file name. Never captures your screen or files."
-                    })
-                    .size(11.8)
-                    .color(text_secondary(dark)),
-                );
-                ui.add_space(8.0);
-                let mut share =
-                    self.options.monitor_consent == MonitorConsent::Accepted && self.options.monitor_share_enabled;
-                if ui
-                    .radio_value(
-                        &mut share,
-                        true,
-                        if es {
-                            "Permitir mostrar mi usuario y archivo actual (incluso si desactivo Rich Presence en Discord)"
-                        } else {
-                            "Allow sharing my user & current file (even if Discord profile plugin is off)"
-                        },
-                    )
-                    .changed()
-                {
-                    self.options.monitor_consent = MonitorConsent::Accepted;
-                    self.options.monitor_share_enabled = true;
-                    self.options.save();
-                }
-                if ui
-                    .radio_value(
-                        &mut share,
-                        false,
-                        if es {
-                            "Modo Privado (Nadie me ve — no enviar nada)"
-                        } else {
-                            "Private Mode (Nobody sees — send nothing)"
-                        },
-                    )
-                    .changed()
-                {
-                    self.options.monitor_consent = MonitorConsent::PrivateHidden;
-                    self.options.monitor_share_enabled = false;
-                    self.options.save();
-                }
-
-                ui.add_space(8.0);
-                ui.label(if es {
-                    "Alias (si Discord no está abierto):"
-                } else {
-                    "Alias (if Discord isn't open):"
-                });
-                ui.add(egui::TextEdit::singleline(&mut self.monitor_alias_draft).desired_width(420.0));
-                ui.add_space(6.0);
-                ui.label(if es {
-                    "URL de Servidor Relay en línea (opcional, ej. http://IP:47821 o Cloudflare Worker):"
-                } else {
-                    "Online Relay Server URL (optional, e.g. http://IP:47821 or Cloudflare Worker):"
-                });
-                ui.add(egui::TextEdit::singleline(&mut self.monitor_relay_draft).desired_width(420.0));
-                ui.add_space(8.0);
-                if ui
-                    .add(crate::theme::accent_button(if es { "Guardar configuración" } else { "Save settings" }))
-                    .clicked()
-                {
-                    self.options.monitor_alias = self.monitor_alias_draft.trim().to_string();
-                    self.options.monitor_relay_url = self.monitor_relay_draft.trim().to_string();
-                    self.options.save();
-                    self.monitor_config_open = false;
-                }
-            });
-            if !open {
-                self.monitor_config_open = false;
             }
         }
 
         if self.discord_config_open {
             let es = lang.resolve() == AppLanguage::Spanish;
             let (status_txt, status_col) = match self.discord_rpc.status() {
-                DiscordRpcStatus::Connected(ref user) => (
-                    if es { format!("Conectado en Discord como @{user}") } else { format!("Connected as @{user}") },
+                DiscordRpcStatus::Connected => (
+                    if es { "Conectado a Discord Rich Presence".into() } else { "Connected to Discord Rich Presence".into() },
                     HL_OK,
                 ),
                 DiscordRpcStatus::InvalidClientId(ref err) => (
@@ -3911,11 +4079,9 @@ impl eframe::App for VpkEditApp {
                                 self.options.save();
                                 self.discord_rpc.update(
                                     self.options.discord_rpc_enabled,
-                                    self.options.monitor_consent == MonitorConsent::Accepted
-                                        && self.options.monitor_share_enabled,
                                     &self.options.discord_client_id,
+                                    &self.last_discord_presence.2,
                                     &self.last_discord_presence.3,
-                                    &self.last_discord_presence.4,
                                 );
                             }
                             self.discord_config_open = false;
@@ -3982,8 +4148,11 @@ impl eframe::App for VpkEditApp {
         if trigger_open_file {
             self.open_file_dialog(ctx);
         }
-        if trigger_from_folder {
-            self.dialogs.pack_options_dialog = Some(default_pack_dialog(PackFileKind::Vpk, true));
+        if trigger_neutral_vpk {
+            self.open_neutral_vpk_tab(ctx);
+        }
+        if trigger_merge_vpk {
+            self.merge_vpk_files_flow(ctx);
         }
         if let Some(p) = open_recent_path {
             self.load_path(ctx, &p, None);
@@ -4220,6 +4389,21 @@ impl eframe::App for VpkEditApp {
                             }
                             let _ = pack.rename_entry(&old_p, &new_p);
                         }
+                        let new_vdirs: std::collections::BTreeSet<String> = tab
+                            .tree
+                            .virtual_dirs
+                            .iter()
+                            .map(|v| {
+                                if v == &dlg.old_path {
+                                    dlg.new_path.clone()
+                                } else if let Some(suf) = v.strip_prefix(&prefix) {
+                                    format!("{}/{suf}", dlg.new_path)
+                                } else {
+                                    v.clone()
+                                }
+                            })
+                            .collect();
+                        tab.tree.virtual_dirs = new_vdirs;
                     } else {
                         snaps.push(Self::snapshot_entry(pack, &dlg.old_path));
                         if dlg.new_path != dlg.old_path {
@@ -4239,6 +4423,71 @@ impl eframe::App for VpkEditApp {
                         vpk_version: None,
                         chunk_size: None,
                     });
+                }
+            }
+            DialogOutcome::ConfirmCreateFolder { parent_dir, folder_name } => {
+                let norm_name: String = folder_name
+                    .split(|c| c == '/' || c == '\\')
+                    .map(|p| p.trim())
+                    .filter(|p| !p.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("/");
+                if !norm_name.is_empty() {
+                    let full_dir = if parent_dir.is_empty() {
+                        norm_name
+                    } else {
+                        format!("{}/{norm_name}", parent_dir.trim_matches('/'))
+                    };
+                    let tab = self.tab_mut();
+                    tab.tree.virtual_dirs.insert(full_dir.clone());
+                    if let Some(ref pack) = tab.pack {
+                        tab.tree.rebuild(pack);
+                        tab.select_path(ctx, &full_dir, true);
+                    }
+                }
+            }
+            DialogOutcome::ConfirmDeleteActiveVpk => {
+                let idx = self.active_tab;
+                let delete_target = self.tabs.get(idx).and_then(|t| {
+                    t.pack.as_ref().and_then(|p| {
+                        if !p.is_unsaved_neutral() && p.file_path().exists() {
+                            Some(p.file_path().to_path_buf())
+                        } else {
+                            None
+                        }
+                    })
+                });
+                // Close tab first so any open OS file handle/memmap to the .vpk is released before deleting.
+                self.force_close_tab(idx);
+                if let Some(disk_path) = delete_target {
+                    let chunks = find_vpk_sibling_chunks(&disk_path);
+                    let mut failed: Vec<String> = Vec::new();
+                    if let Err(e) = std::fs::remove_file(&disk_path) {
+                        failed.push(format!("{}: {e}", disk_path.display()));
+                    } else {
+                        for chunk in chunks {
+                            if let Err(e) = std::fs::remove_file(&chunk) {
+                                failed.push(format!("{}: {e}", chunk.display()));
+                            }
+                        }
+                        let norm = disk_path.to_string_lossy().replace('\\', "/");
+                        self.options.open_recent.retain(|r| r != &norm);
+                        self.options.save();
+                    }
+                    if failed.is_empty() {
+                        let es = self.options.language.resolve() == AppLanguage::Spanish;
+                        self.tab_mut().status_text = if es {
+                            format!("Eliminado: {}", disk_path.display())
+                        } else {
+                            format!("Deleted: {}", disk_path.display())
+                        };
+                    } else {
+                        let es = self.options.language.resolve() == AppLanguage::Spanish;
+                        self.dialogs.info_message = Some((
+                            if es { "Error al eliminar archivo" } else { "Failed to Delete File" }.into(),
+                            failed.join("\n"),
+                        ));
+                    }
                 }
             }
             DialogOutcome::OpenGcfWithKey(p, key_hex) => {
@@ -4300,6 +4549,113 @@ impl eframe::App for VpkEditApp {
             }
             DialogOutcome::CheckForUpdates => {
                 self.updater.start_check(ctx);
+            }
+            DialogOutcome::ExtractMdlDirect(dlg) => {
+                let es = self.options.language == AppLanguage::Spanish;
+                let fname = Path::new(&dlg.mdl_path)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or("model.mdl")
+                    .to_string();
+                let stem_name = fname
+                    .rsplit_once('.')
+                    .map(|(b, _)| b)
+                    .unwrap_or(&fname)
+                    .to_string();
+                if !dlg.direct_include_companions {
+                    if let Some(dest) = rfd::FileDialog::new().set_file_name(&fname).save_file() {
+                        match std::fs::write(&dest, &dlg.mdl_bytes) {
+                            Ok(()) => {
+                                self.dialogs.info_message = Some((
+                                    if es { "Extracción completada" } else { "Extraction Complete" }.into(),
+                                    format!("{}", dest.display()),
+                                ));
+                            }
+                            Err(e) => {
+                                self.dialogs.info_message = Some(("Error".into(), e.to_string()));
+                            }
+                        }
+                    } else {
+                        self.dialogs.mdl_extract_dialog = Some(*dlg);
+                    }
+                } else if let Some(dest_dir) = rfd::FileDialog::new().pick_folder() {
+                    let mut count = 0usize;
+                    let mut write_bin = |ext: &str, data: &[u8]| {
+                        let p = dest_dir.join(format!("{stem_name}{ext}"));
+                        if std::fs::write(p, data).is_ok() {
+                            count += 1;
+                        }
+                    };
+                    write_bin(".mdl", &dlg.mdl_bytes);
+                    if let Some(ref b) = dlg.vvd_bytes {
+                        write_bin(".vvd", b);
+                    }
+                    if let Some(ref b) = dlg.vtx_bytes {
+                        write_bin(&dlg.vtx_ext, b);
+                    }
+                    if let Some(ref b) = dlg.phy_bytes {
+                        write_bin(".phy", b);
+                    }
+                    if let Some(ref b) = dlg.ani_bytes {
+                        write_bin(".ani", b);
+                    }
+                    self.dialogs.info_message = Some((
+                        if es { "Extracción directa completada" } else { "Direct Extraction Complete" }.into(),
+                        if es {
+                            format!("Se extrajeron {count} archivos binarios en:\n{}", dest_dir.display())
+                        } else {
+                            format!("Extracted {count} binary files into:\n{}", dest_dir.display())
+                        },
+                    ));
+                } else {
+                    self.dialogs.mdl_extract_dialog = Some(*dlg);
+                }
+            }
+            DialogOutcome::ExtractMdlEditable(dlg) => {
+                let es = self.options.language == AppLanguage::Spanish;
+                if let Some(dest_dir) = rfd::FileDialog::new().pick_folder() {
+                    match vpkedit_core::mdl_decompile::decompile_mdl_to_files(
+                        &dlg.mdl_path,
+                        &dlg.mdl_bytes,
+                        dlg.vvd_bytes.as_deref(),
+                        dlg.vtx_bytes.as_deref(),
+                        dlg.phy_bytes.as_deref(),
+                        dlg.ani_bytes.as_deref(),
+                        &dlg.decompile_opts,
+                    ) {
+                        Ok(files) => {
+                            let mut written = 0usize;
+                            for f in &files {
+                                let out_path = dest_dir.join(f.rel_path.replace('/', std::path::MAIN_SEPARATOR_STR));
+                                if let Some(parent) = out_path.parent() {
+                                    let _ = std::fs::create_dir_all(parent);
+                                }
+                                if std::fs::write(&out_path, &f.contents).is_ok() {
+                                    written += 1;
+                                }
+                            }
+                            self.dialogs.info_message = Some((
+                                if es { "Decompilación MDL completada" } else { "MDL Decompile Complete" }.into(),
+                                if es {
+                                    format!(
+                                        "Se extrajeron {written} archivos editables (.qc / .smd / físicas / anims / .vta / .vrd) en:\n{}",
+                                        dest_dir.display()
+                                    )
+                                } else {
+                                    format!(
+                                        "Extracted {written} editable files (.qc / .smd / physics / anims / .vta / .vrd) into:\n{}",
+                                        dest_dir.display()
+                                    )
+                                },
+                            ));
+                        }
+                        Err(e) => {
+                            self.dialogs.info_message = Some(("Error".into(), e.to_string()));
+                        }
+                    }
+                } else {
+                    self.dialogs.mdl_extract_dialog = Some(*dlg);
+                }
             }
         }
         if self.updater.show_dialog {
@@ -4386,6 +4742,94 @@ impl eframe::App for VpkEditApp {
 }
 
 impl VpkEditApp {
+    fn open_mdl_extract_modal(&mut self, mdl_path: &str) {
+        let es = self.options.language == AppLanguage::Spanish;
+        let clean = mdl_path.replace('\\', "/").trim_start_matches('/').to_string();
+        let stem = if clean.len() >= 4 && clean[clean.len() - 4..].eq_ignore_ascii_case(".mdl") {
+            &clean[..clean.len() - 4]
+        } else {
+            &clean
+        };
+
+        let read_rel = |rel: &str| -> Option<Vec<u8>> {
+            let tab = self.tab();
+            if let Some(ref linked) = tab.linked_assets {
+                if let Some((b, _)) = linked.read_asset(rel, tab.pack.as_ref(), None) {
+                    return Some(b);
+                }
+            }
+            if let Some(ref pack) = tab.pack {
+                if let Some(b) = crate::asset_context::read_pack_ci(pack, rel) {
+                    return Some(b);
+                }
+            }
+            let p = Path::new(rel);
+            if p.is_file() {
+                if let Ok(b) = std::fs::read(p) {
+                    return Some(b);
+                }
+            }
+            None
+        };
+
+        let Some(mdl_bytes) = read_rel(&clean) else {
+            self.dialogs.info_message = Some((
+                "Error".into(),
+                if es {
+                    format!("No se pudo leer el archivo MDL: {clean}")
+                } else {
+                    format!("Failed to read MDL file: {clean}")
+                },
+            ));
+            return;
+        };
+
+        let vvd_bytes = read_rel(&format!("{stem}.vvd"));
+        let mut vtx_ext = ".dx90.vtx".to_string();
+        let mut vtx_bytes = None;
+        for ext in [".dx90.vtx", ".dx11.vtx", ".dx80.vtx", ".sw.vtx", ".vtx"] {
+            if let Some(b) = read_rel(&format!("{stem}{ext}")) {
+                vtx_ext = ext.to_string();
+                vtx_bytes = Some(b);
+                break;
+            }
+        }
+        let phy_bytes = read_rel(&format!("{stem}.phy"));
+        let ani_bytes = read_rel(&format!("{stem}.ani"));
+
+        let decompile_opts = vpkedit_core::mdl_decompile::DecompileMdlOptions::default();
+        match vpkedit_core::mdl_decompile::inspect_mdl_decompile_inventory(
+            &clean,
+            &mdl_bytes,
+            vvd_bytes.as_deref(),
+            vtx_bytes.as_deref(),
+            phy_bytes.as_deref(),
+            ani_bytes.as_deref(),
+            &decompile_opts,
+        ) {
+            Ok(inventory) => {
+                self.dialogs.mdl_extract_dialog = Some(MdlExtractDialogState {
+                    mdl_path: clean,
+                    mdl_bytes,
+                    vvd_bytes,
+                    vtx_ext,
+                    vtx_bytes,
+                    phy_bytes,
+                    ani_bytes,
+                    inventory,
+                    decompile_opts,
+                    direct_include_companions: true,
+                });
+            }
+            Err(e) => {
+                self.dialogs.info_message = Some((
+                    if es { "MDL inválido" } else { "Invalid MDL" }.into(),
+                    format!("{clean}: {e}"),
+                ));
+            }
+        }
+    }
+
     fn open_file_dialog(&mut self, ctx: &egui::Context) {
         let exts: Vec<&str> = openable_extensions()
             .iter()
@@ -4407,6 +4851,7 @@ fn draw_workbench_action_tile(
     ui: &mut egui::Ui,
     title: &str,
     icon_kind: IconKind,
+    custom_ui_icon: Option<&str>,
     icons: &IconAtlas,
     dark: bool,
 ) -> egui::Response {
@@ -4443,7 +4888,11 @@ fn draw_workbench_action_tile(
         egui::Stroke::new(1.0_f32, border_color(dark)),
         egui::StrokeKind::Inside,
     );
-    icons.paint(ui.painter(), icon_kind, well_rect.shrink(6.0), dark);
+    if let Some(ui_name) = custom_ui_icon {
+        icons.paint_ui_icon(ui.painter(), ui_name, well_rect.shrink(5.0), egui::Color32::WHITE, dark);
+    } else {
+        icons.paint(ui.painter(), icon_kind, well_rect.shrink(6.0), dark);
+    }
 
     let text_x = well_rect.right() + 10.0;
     let max_text_x = rect.right() - 28.0;
@@ -4810,4 +5259,62 @@ fn paint_menu_color_icon(
         egui::Color32::from_rgba_unmultiplied(255, 255, 255, 195)
     };
     icons.paint_ui_icon(p, key, rect, tint, dark);
+}
+
+fn find_vpk_sibling_chunks(dir_vpk_path: &Path) -> Vec<PathBuf> {
+    let Some(fname) = dir_vpk_path.file_name().and_then(|s| s.to_str()) else {
+        return Vec::new();
+    };
+    let lower = fname.to_ascii_lowercase();
+    let Some(prefix_len) = lower.strip_suffix("_dir.vpk").map(|s| s.len()) else {
+        return Vec::new();
+    };
+    let prefix = format!("{}_", &fname[..prefix_len]);
+    let Some(parent) = dir_vpk_path.parent() else {
+        return Vec::new();
+    };
+    let Ok(entries) = std::fs::read_dir(parent) else {
+        return Vec::new();
+    };
+    let mut chunks = Vec::new();
+    for ent in entries.flatten() {
+        let p = ent.path();
+        if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+            let n_low = name.to_ascii_lowercase();
+            let p_low = prefix.to_ascii_lowercase();
+            if let Some(rest) = n_low.strip_prefix(&p_low).and_then(|r| r.strip_suffix(".vpk")) {
+                if rest.len() == 3 && rest.chars().all(|c| c.is_ascii_digit()) {
+                    chunks.push(p);
+                }
+            }
+        }
+    }
+    chunks.sort();
+    chunks
+}
+
+#[cfg(test)]
+mod app_tests {
+    use super::*;
+
+    #[test]
+    fn find_vpk_sibling_chunks_matches_only_three_digit_vpk_chunks() {
+        let tmp = std::env::temp_dir().join("tsedit_chunk_probe_test");
+        let _ = std::fs::remove_dir_all(&tmp);
+        std::fs::create_dir_all(&tmp).unwrap();
+        let dir_vpk = tmp.join("pak01_dir.vpk");
+        let c0 = tmp.join("pak01_000.vpk");
+        let c1 = tmp.join("pak01_001.vpk");
+        let other = tmp.join("pak02_000.vpk");
+        let bad = tmp.join("pak01_extra.vpk");
+        for f in [&dir_vpk, &c0, &c1, &other, &bad] {
+            std::fs::write(f, b"vpk").unwrap();
+        }
+        let chunks = find_vpk_sibling_chunks(&dir_vpk);
+        assert_eq!(chunks.len(), 2);
+        assert!(chunks.contains(&c0));
+        assert!(chunks.contains(&c1));
+        assert!(find_vpk_sibling_chunks(&tmp.join("single.vpk")).is_empty());
+        let _ = std::fs::remove_dir_all(&tmp);
+    }
 }

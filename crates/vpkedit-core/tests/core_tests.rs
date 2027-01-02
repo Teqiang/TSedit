@@ -1065,3 +1065,288 @@ fn mdl_quatinterp_procedural_bone_triggers_from_control_rotation() {
         verts[0].pos
     );
 }
+
+#[test]
+fn vtf_v76_axc_zstd_deflate_bc7_bc6h_sdf_and_dudv_roundtrip() {
+    use vpkedit_core::vtf::{
+        generate_normal_map_rgba8888, HeightConversionMethod, ImageFormat, KernelFilter,
+        MipmapFilter, NormalAlphaResult, ResizeMethod, Vtf, VtfCreateOptions,
+        AUX_COMPRESSION_METHOD_DEFLATE, AUX_COMPRESSION_METHOD_ZSTD,
+    };
+
+    let w = 16u32;
+    let h = 16u32;
+    let mut rgba = vec![0u8; (w * h * 4) as usize];
+    for y in 0..h {
+        for x in 0..w {
+            let i = ((y * w + x) * 4) as usize;
+            rgba[i] = (x * 16) as u8;
+            rgba[i + 1] = (y * 16) as u8;
+            rgba[i + 2] = if x >= 4 && x < 12 && y >= 4 && y < 12 { 220 } else { 40 };
+            rgba[i + 3] = if x >= 4 && x < 12 && y >= 4 && y < 12 { 255 } else { 0 };
+        }
+    }
+
+    // 1) VTF v7.6 with ZSTD AXC + BC7 + NICE mip filter + Distance Field Alpha
+    let opts_zstd = VtfCreateOptions {
+        version_minor: 6,
+        format: ImageFormat::Bc7,
+        mipmap_filter: MipmapFilter::Nice,
+        resize_method: ResizeMethod::None,
+        distance_field_alpha: true,
+        distance_field_radius: 4.0,
+        aux_compression_level: 5,
+        aux_compression_method: AUX_COMPRESSION_METHOD_ZSTD,
+        lod_clamp: Some((7, 7)),
+        kvd_info: Some("\"tool\" \"TSedit 0.7\"".into()),
+        ..Default::default()
+    };
+    let vtf_zstd = Vtf::from_rgba8888(w, h, &rgba, &opts_zstd).unwrap();
+    assert_eq!(vtf_zstd.version_minor, 6);
+    assert_eq!(vtf_zstd.aux_compression, 5);
+    assert_eq!(vtf_zstd.aux_compression_method, AUX_COMPRESSION_METHOD_ZSTD);
+    assert_eq!(vtf_zstd.lod_clamp, Some((7, 7)));
+    let dec_zstd = vtf_zstd.get_image_rgba8888(0, 0, 0, 0).unwrap();
+    assert_eq!(dec_zstd.len(), rgba.len());
+    // SDF alpha should produce intermediate values around borders rather than hard 0/255 step only
+    assert!(dec_zstd[((8 * w + 8) * 4 + 3) as usize] > 180);
+    assert!(dec_zstd[((0 * w + 0) * 4 + 3) as usize] < 80);
+
+    // 2) VTF v7.6 with DEFLATE AXC + BC6H
+    let opts_def = VtfCreateOptions {
+        version_minor: 6,
+        format: ImageFormat::Bc6hUnsigned,
+        mipmap_filter: MipmapFilter::Sinc,
+        resize_method: ResizeMethod::None,
+        aux_compression_level: 6,
+        aux_compression_method: AUX_COMPRESSION_METHOD_DEFLATE,
+        ..Default::default()
+    };
+    let vtf_def = Vtf::from_rgba8888(w, h, &rgba, &opts_def).unwrap();
+    assert_eq!(vtf_def.aux_compression_method, AUX_COMPRESSION_METHOD_DEFLATE);
+    let dec_def = vtf_def.get_image_rgba8888(0, 0, 0, 0).unwrap();
+    assert_eq!(dec_def.len(), rgba.len());
+
+    // 3) DuDv kernel + BC4/BC5 roundtrip
+    let dudv = generate_normal_map_rgba8888(
+        &rgba,
+        w,
+        h,
+        KernelFilter::DuDv,
+        HeightConversionMethod::Alpha,
+        NormalAlphaResult::White,
+        1.5,
+    );
+    assert_eq!(dudv.len(), rgba.len());
+    let bc5 = Vtf::from_rgba8888(
+        w,
+        h,
+        &dudv,
+        &VtfCreateOptions {
+            format: ImageFormat::Bc5,
+            resize_method: ResizeMethod::None,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(bc5.get_image_rgba8888(0, 0, 0, 0).unwrap().len(), rgba.len());
+}
+
+#[test]
+fn mdl_decompile_generates_qc_smd_and_inventory_cleanly() {
+    use byteorder::{LittleEndian, WriteBytesExt};
+    use vpkedit_core::mdl_decompile::{
+        decompile_mdl_to_files, inspect_mdl_decompile_inventory, DecompileMdlOptions,
+        DecompiledFileKind,
+    };
+
+    let mut mdl = vec![0u8; 640];
+    mdl[0..4].copy_from_slice(b"IDST");
+    mdl[4..8].copy_from_slice(&49i32.to_le_bytes());
+    let name = b"props/test_prop.mdl";
+    mdl[12..12 + name.len()].copy_from_slice(name);
+    // 1 bone at 0x9C/0xA0 (216B -> put after 640 if needed, extend buffer)
+    mdl.resize(1024, 0);
+    mdl[0x9C..0xA0].copy_from_slice(&1i32.to_le_bytes());
+    mdl[0xA0..0xA4].copy_from_slice(&640i32.to_le_bytes());
+    mdl[640..644].copy_from_slice(&216i32.to_le_bytes());
+    mdl[644..648].copy_from_slice(&(-1i32).to_le_bytes());
+    mdl[640 + 216..640 + 225].copy_from_slice(b"rootbone\0");
+    // 1 texture at 256
+    mdl[0xCC..0xD0].copy_from_slice(&1i32.to_le_bytes());
+    mdl[0xD0..0xD4].copy_from_slice(&256i32.to_le_bytes());
+    mdl[256..260].copy_from_slice(&64i32.to_le_bytes());
+    mdl[320..330].copy_from_slice(b"test_mat\0\0");
+    // 1 cdmaterial at 336
+    mdl[0xD4..0xD8].copy_from_slice(&1i32.to_le_bytes());
+    mdl[0xD8..0xDC].copy_from_slice(&336i32.to_le_bytes());
+    mdl[336..340].copy_from_slice(&340i32.to_le_bytes());
+    mdl[340..350].copy_from_slice(b"models/p/\0");
+    // 1 bodypart at 352
+    mdl[0xE8..0xEC].copy_from_slice(&1i32.to_le_bytes());
+    mdl[0xEC..0xF0].copy_from_slice(&352i32.to_le_bytes());
+    mdl[356..360].copy_from_slice(&1i32.to_le_bytes());
+    mdl[360..364].copy_from_slice(&1i32.to_le_bytes());
+    mdl[364..368].copy_from_slice(&16i32.to_le_bytes());
+    let mname = b"test_prop_ref";
+    mdl[368..368 + mname.len()].copy_from_slice(mname);
+    mdl[368 + 72..368 + 76].copy_from_slice(&1i32.to_le_bytes());
+    mdl[368 + 76..368 + 80].copy_from_slice(&148i32.to_le_bytes());
+
+    let mut vvd = vec![0u8; 64];
+    vvd[0..4].copy_from_slice(b"IDSV");
+    vvd[4..8].copy_from_slice(&4i32.to_le_bytes());
+    vvd[12..16].copy_from_slice(&1i32.to_le_bytes());
+    vvd[16..20].copy_from_slice(&3i32.to_le_bytes());
+    vvd[56..60].copy_from_slice(&64i32.to_le_bytes());
+    for (vx, vy, vz) in [(0.0f32, 0.0f32, 0.0f32), (8.0, 0.0, 0.0), (0.0, 8.0, 4.0)] {
+        vvd.extend_from_slice(&[0u8; 16]);
+        vvd.write_f32::<LittleEndian>(vx).unwrap();
+        vvd.write_f32::<LittleEndian>(vy).unwrap();
+        vvd.write_f32::<LittleEndian>(vz).unwrap();
+        vvd.write_f32::<LittleEndian>(0.0).unwrap();
+        vvd.write_f32::<LittleEndian>(0.0).unwrap();
+        vvd.write_f32::<LittleEndian>(1.0).unwrap();
+        vvd.write_f32::<LittleEndian>(0.25).unwrap();
+        vvd.write_f32::<LittleEndian>(0.75).unwrap();
+    }
+
+    let mut vtx = Vec::new();
+    vtx.write_i32::<LittleEndian>(7).unwrap();
+    vtx.extend_from_slice(&[0u8; 16]);
+    vtx.write_i32::<LittleEndian>(1).unwrap();
+    vtx.extend_from_slice(&[0u8; 4]);
+    vtx.write_i32::<LittleEndian>(1).unwrap();
+    vtx.write_i32::<LittleEndian>(36).unwrap();
+    vtx.write_i32::<LittleEndian>(1).unwrap();
+    vtx.write_i32::<LittleEndian>(8).unwrap();
+    vtx.write_i32::<LittleEndian>(1).unwrap();
+    vtx.write_i32::<LittleEndian>(8).unwrap();
+    vtx.write_i32::<LittleEndian>(1).unwrap();
+    vtx.write_i32::<LittleEndian>(12).unwrap();
+    vtx.write_f32::<LittleEndian>(0.0).unwrap();
+    vtx.write_i32::<LittleEndian>(1).unwrap();
+    vtx.write_i32::<LittleEndian>(9).unwrap();
+    vtx.write_u8(0).unwrap();
+    vtx.write_i32::<LittleEndian>(3).unwrap();
+    vtx.write_i32::<LittleEndian>(25).unwrap();
+    vtx.write_i32::<LittleEndian>(3).unwrap();
+    vtx.write_i32::<LittleEndian>(52).unwrap();
+    vtx.write_i32::<LittleEndian>(1).unwrap();
+    vtx.write_i32::<LittleEndian>(58).unwrap();
+    vtx.write_u8(0).unwrap();
+    for id in 0u16..3 {
+        vtx.extend_from_slice(&[0u8; 4]);
+        vtx.write_u16::<LittleEndian>(id).unwrap();
+        vtx.extend_from_slice(&[0u8; 3]);
+    }
+    for idx in 0u16..3 {
+        vtx.write_u16::<LittleEndian>(idx).unwrap();
+    }
+    vtx.write_i32::<LittleEndian>(3).unwrap();
+    vtx.write_i32::<LittleEndian>(0).unwrap();
+    vtx.write_i32::<LittleEndian>(3).unwrap();
+    vtx.write_i32::<LittleEndian>(0).unwrap();
+    vtx.write_i16::<LittleEndian>(1).unwrap();
+    vtx.write_u8(0x01).unwrap();
+    vtx.extend_from_slice(&[0u8; 8]);
+
+    let opts = DecompileMdlOptions::default();
+    let inv = inspect_mdl_decompile_inventory(
+        "models/props/test_prop.mdl",
+        &mdl,
+        Some(&vvd),
+        Some(&vtx),
+        None,
+        None,
+        &opts,
+    )
+    .unwrap();
+    assert_eq!(inv.model_stem, "test_prop");
+    assert_eq!(inv.qc_file, "test_prop.qc");
+    assert_eq!(inv.reference_smds.len(), 1);
+    assert!(inv.has_vvd && inv.has_vtx);
+
+    let files = decompile_mdl_to_files(
+        "models/props/test_prop.mdl",
+        &mdl,
+        Some(&vvd),
+        Some(&vtx),
+        None,
+        None,
+        &opts,
+    )
+    .unwrap();
+    let qc = files.iter().find(|f| f.category == DecompiledFileKind::Qc).unwrap();
+    let qc_str = std::str::from_utf8(&qc.contents).unwrap();
+    assert!(qc_str.contains("$modelname \"props/test_prop.mdl\""));
+    assert!(qc_str.contains("$cdmaterials \"models/p/\""));
+    let smd = files
+        .iter()
+        .find(|f| f.category == DecompiledFileKind::ReferenceMesh)
+        .unwrap();
+    let smd_str = std::str::from_utf8(&smd.contents).unwrap();
+    assert!(smd_str.contains("version 1\nnodes\n"));
+    assert!(smd_str.contains("triangles\ntest_mat\n"));
+    let _ = std::io::Write::flush(&mut std::io::sink());
+}
+
+
+#[test]
+fn vpk_neutral_pak01_000_single_file_and_merge_vpk_rules() {
+    use vpkedit_core::pack::vpk::merge_vpk_files;
+    let tmp = temp_dir("neutral_merge_vpk_test");
+
+    // 1. Neutral single-file v2 VPK (pak01_000.vpk), 0 B -> grows -> single-file bake
+    let mut neutral = PackFile::new_neutral_vpk(2, true, "pak01_000.vpk");
+    assert!(neutral.is_unsaved_neutral());
+    assert_eq!(neutral.vpk_version(), Some(2));
+    assert_eq!(neutral.entry_count(), 0);
+
+    let pak_out = tmp.join("pak01_000.vpk");
+    neutral
+        .add_entry_bytes("materials/wall.vtf", vec![0xAA; 64], EntryOptions::default())
+        .unwrap();
+    neutral
+        .bake(Some(&pak_out), &BakeOptions::default(), &mut |_, _, _| {})
+        .unwrap();
+    assert!(!neutral.is_unsaved_neutral());
+    assert!(pak_out.is_file());
+    assert!(!tmp.join("pak01_000_dir.vpk").exists());
+    let reopened_neutral = PackFile::open(&pak_out, None).unwrap();
+    assert_eq!(reopened_neutral.read_entry("materials/wall.vtf").unwrap(), vec![0xAA; 64]);
+
+    // 2. Merge VPK collision rules into pak01_dir.vpk:
+    // - larger size overwrites smaller size
+    // - equal size keeps earlier alphabetically & renames lesser alphabetical with `_copy` before extension
+    let src_a = tmp.join("alpha_mod.vpk");
+    let src_b = tmp.join("zeta_mod.vpk");
+
+    let mut p_a = PackFile::create(&src_a, PackFileKind::Vpk, 2, 200 * 1024 * 1024).unwrap();
+    p_a.add_entry_bytes("materials/only_a.vmt", b"from_a".to_vec(), EntryOptions::default()).unwrap();
+    p_a.add_entry_bytes("materials/shared_size.vtf", vec![1u8; 32], EntryOptions::default()).unwrap();
+    p_a.add_entry_bytes("materials/textureface.vtf", vec![2u8; 48], EntryOptions::default()).unwrap();
+    p_a.bake(None, &BakeOptions::default(), &mut |_, _, _| {}).unwrap();
+
+    let mut p_b = PackFile::create(&src_b, PackFileKind::Vpk, 2, 200 * 1024 * 1024).unwrap();
+    p_b.add_entry_bytes("materials/only_b.vmt", b"from_b".to_vec(), EntryOptions::default()).unwrap();
+    p_b.add_entry_bytes("materials/shared_size.vtf", vec![9u8; 128], EntryOptions::default()).unwrap();
+    p_b.add_entry_bytes("materials/textureface.vtf", vec![3u8; 48], EntryOptions::default()).unwrap();
+    p_b.bake(None, &BakeOptions::default(), &mut |_, _, _| {}).unwrap();
+
+    let merged_out = tmp.join("pak01_dir.vpk");
+    let report = merge_vpk_files(&[src_a, src_b], &merged_out).unwrap();
+    assert_eq!(report.total_source_vpks, 2);
+    assert_eq!(report.overwritten_by_larger_count, 1);
+    assert_eq!(report.equal_size_copy_count, 1);
+    assert!(merged_out.is_file());
+
+    let merged = PackFile::open(&merged_out, None).unwrap();
+    assert_eq!(merged.read_entry("materials/only_a.vmt").unwrap(), b"from_a");
+    assert_eq!(merged.read_entry("materials/only_b.vmt").unwrap(), b"from_b");
+    assert_eq!(merged.read_entry("materials/shared_size.vtf").unwrap(), vec![9u8; 128]);
+    assert_eq!(merged.read_entry("materials/textureface.vtf").unwrap(), vec![2u8; 48]);
+    assert_eq!(merged.read_entry("materials/textureface_copy.vtf").unwrap(), vec![3u8; 48]);
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}

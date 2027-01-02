@@ -39,11 +39,10 @@ SOFTWARE.
 
 ## 2. Public Format Documentation & Community Tools
 
-The following tools and documentation projects helped document Source Engine formats (VPK, VTF/VMT, MDL/VVD/VTX/PHY, BSP, PCF/DMX, WAV RIFF) — implemented cleanly in Rust/C++17 from binary format specifications:
+The following tools and documentation projects helped document Source Engine formats (VPK, VTF/VMT, MDL/VVD/VTX/PHY, BSP, PCF/DMX, WAV RIFF) — implemented cleanly in Rust from binary format specifications:
 
 - **VPKEdit** (`craftablescience`) — VPK, PAK, WAD3, PCK, GMA, ZIP format notes
-- **VTFLib** (Neil "Jed" Jedrzejewski & Ryan "Nemesis" Gregg) & **VTFEdit Reloaded** (Sky-rym, misyltoad, IAmKnotMax) — VTF binary format & flags documentation
-- **SourceIO** (`REDxEYE`, MIT) & **Crowbar** (`ZeqMacaw`) — MDL/VVD/VTX/PHY binary structure documentation
+- **SourceIO** (`REDxEYE`, MIT) — MDL/VVD/VTX/PHY binary structure documentation
 - **Source Particle Editor** (`nbc66`, MIT) — PCF/DMX particle binary structure & inspector UX inspiration
 - **Soundcraft** (MIT) — Waveform / dBFS meter UX inspiration
 - **Photocraft** & **Notepad++** — Layer editor & text validator UX inspiration
@@ -52,9 +51,9 @@ The following tools and documentation projects helped document Source Engine for
 
 ## 3. Permissive Rust Crates (`Cargo.toml` / `Cargo.lock`)
 
-TSedit links only permissively licensed Rust dependencies (`MIT` / `Apache-2.0` / `BSD-3-Clause` / `ISC` / `Zlib`), including:
+TSedit links only permissively licensed Rust dependencies (`MIT` / `Apache-2.0` / `BSD-3-Clause` / `BSD-2-Clause` / `ISC` / `Zlib`), including:
 - `eframe` / `egui` (`MIT OR Apache-2.0`)
 - `wgpu` (`MIT OR Apache-2.0`)
 - `symphonia` (`MPL-2.0`, dynamically/cleanly used crate with zero copyleft contamination of independent source files)
 - `rodio` (`MIT OR Apache-2.0`)
-- `image`, `gif`, `glam`, `rayon`, `clap`, `rfd`, `rsa`, `sha2`, `md-5`, `crc32fast`, `zip`, `serde`, `serde_json`, `ttf-parser`, `cosmic-text`, `goblin`, `ureq`, `winreg` (`MIT OR Apache-2.0`)
+- `image`, `gif`, `glam`, `rayon`, `clap`, `rfd`, `rsa`, `sha2`, `md-5`, `crc32fast`, `zip`, `serde`, `serde_json`, `ttf-parser`, `cosmic-text`, `goblin`, `ureq`, `winreg`, `texture-compressor`, `zstd`, `kamadak-exif` (`MIT` / `Apache-2.0` / `BSD`)

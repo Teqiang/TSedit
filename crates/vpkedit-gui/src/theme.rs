@@ -81,6 +81,86 @@ pub fn install_program_fonts(ctx: &egui::Context) {
     ctx.set_fonts(fonts);
 }
 
+/// Perceptual OKLab color mixing and contrast-aware ink palette.
+mod oklab {
+    use eframe::egui::Color32;
+
+    fn srgb_to_linear(u: u8) -> f32 {
+        let c = u as f32 / 255.0;
+        if c <= 0.04045 {
+            c / 12.92
+        } else {
+            ((c + 0.055) / 1.055).powf(2.4)
+        }
+    }
+
+    fn linear_to_srgb(c: f32) -> u8 {
+        let c = c.clamp(0.0, 1.0);
+        let s = if c <= 0.0031308 {
+            12.92 * c
+        } else {
+            1.055 * c.powf(1.0 / 2.4) - 0.055
+        };
+        (s * 255.0).round().clamp(0.0, 255.0) as u8
+    }
+
+    pub fn to_oklab(col: Color32) -> [f32; 3] {
+        let r = srgb_to_linear(col.r());
+        let g = srgb_to_linear(col.g());
+        let b = srgb_to_linear(col.b());
+        let l = (0.4122214708 * r + 0.5363325363 * g + 0.0514459929 * b).cbrt();
+        let m = (0.2119034982 * r + 0.6806995451 * g + 0.1073969566 * b).cbrt();
+        let s = (0.0883024619 * r + 0.2817188376 * g + 0.6299787005 * b).cbrt();
+        [
+            0.2104542553 * l + 0.7936177850 * m - 0.0040720468 * s,
+            1.9779984951 * l - 2.4285922050 * m + 0.4505937099 * s,
+            0.0259040371 * l + 0.7827717662 * m - 0.8086757660 * s,
+        ]
+    }
+
+    pub fn from_oklab(lab: [f32; 3], a_alpha: u8) -> Color32 {
+        let [l_big, a, b] = lab;
+        let l = (l_big + 0.3963377774 * a + 0.2158037573 * b).powi(3);
+        let m = (l_big - 0.1055613458 * a - 0.0638541728 * b).powi(3);
+        let s = (l_big - 0.0894841775 * a - 1.2914855480 * b).powi(3);
+        let r = 4.0767416621 * l - 3.3077115913 * m + 0.2309699292 * s;
+        let g = -1.2684380046 * l + 2.6097574011 * m - 0.3413193965 * s;
+        let bl = -0.0041960863 * l - 0.7034186147 * m + 1.7076147010 * s;
+        Color32::from_rgba_unmultiplied(
+            linear_to_srgb(r),
+            linear_to_srgb(g),
+            linear_to_srgb(bl),
+            a_alpha,
+        )
+    }
+
+    pub fn mix(c0: Color32, c1: Color32, t: f32) -> Color32 {
+        let t = t.clamp(0.0, 1.0);
+        let a = to_oklab(c0);
+        let b = to_oklab(c1);
+        let lab = [
+            a[0] + (b[0] - a[0]) * t,
+            a[1] + (b[1] - a[1]) * t,
+            a[2] + (b[2] - a[2]) * t,
+        ];
+        let alpha = (c0.a() as f32 + (c1.a() as f32 - c0.a() as f32) * t).round() as u8;
+        from_oklab(lab, alpha)
+    }
+}
+
+pub fn oklab_mix(c0: Color32, c1: Color32, t: f32) -> Color32 {
+    oklab::mix(c0, c1, t)
+}
+
+pub fn legible_ink_on(bg: Color32) -> Color32 {
+    let l = oklab::to_oklab(bg)[0];
+    if l > 0.62 {
+        Color32::from_rgb(20, 24, 30)
+    } else {
+        Color32::from_rgb(244, 247, 252)
+    }
+}
+
 // Source Particle Editor / Studio Flat Dark tokens (--back #1d1f21, --panel #26292c, --field #181a1c, --line #3a3e42, --accent #e0853a)
 pub const HL_PAPER: Color32 = Color32::from_rgb(29, 31, 33);         // #1D1F21 base canvas
 pub const HL_PANEL: Color32 = Color32::from_rgb(38, 41, 44);         // #26292C panel surface
@@ -139,40 +219,51 @@ struct ThemePalette {
 
 fn palette_for(_ctx: &egui::Context, options: &AppOptions) -> ThemePalette {
     match options.theme {
-        AppTheme::ConsoleDark => ThemePalette {
-            dark: true,
-            paper: HL_PAPER,
-            panel: HL_PANEL,
-            well: HL_WELL,
-            hover: HL_HOVER,
-            rule: HL_RULE,
-            rule_strong: HL_RULE_STRONG,
-            ink: HL_INK,
-            ink_2: HL_INK_2,
-            accent: HL_ACCENT,
-            accent_soft: HL_ACCENT_SOFT,
-            accent_ink: HL_ACCENT_INK,
-            cool: HL_COOL,
-            radius_widget: 4,
-            radius_window: 6,
-        },
-        AppTheme::StudioLight => ThemePalette {
-            dark: false,
-            paper: LT_PAPER,
-            panel: LT_PANEL,
-            well: LT_WELL,
-            hover: LT_HOVER,
-            rule: LT_RULE,
-            rule_strong: LT_RULE_STRONG,
-            ink: LT_INK,
-            ink_2: LT_INK_2,
-            accent: LT_ACCENT,
-            accent_soft: Color32::from_rgba_unmultiplied(212, 110, 26, 36),
-            accent_ink: Color32::WHITE,
-            cool: LT_COOL,
-            radius_widget: 4,
-            radius_window: 6,
-        },
+        AppTheme::ConsoleDark => {
+            // Perceptual OKLab stepping for crisp dark hierarchy without harsh transitions
+            let paper = HL_PAPER;
+            let panel = oklab::mix(HL_PANEL, Color32::from_rgb(44, 48, 54), 0.22);
+            let hover = oklab::mix(panel, HL_ACCENT, 0.08);
+            ThemePalette {
+                dark: true,
+                paper,
+                panel,
+                well: HL_WELL,
+                hover,
+                rule: HL_RULE,
+                rule_strong: oklab::mix(HL_RULE_STRONG, HL_INK_2, 0.14),
+                ink: HL_INK,
+                ink_2: HL_INK_2,
+                accent: HL_ACCENT,
+                accent_soft: HL_ACCENT_SOFT,
+                accent_ink: HL_ACCENT_INK,
+                cool: HL_COOL,
+                radius_widget: 5,
+                radius_window: 7,
+            }
+        }
+        AppTheme::StudioLight => {
+            let paper = LT_PAPER;
+            let panel = oklab::mix(LT_PANEL, Color32::from_rgb(228, 232, 240), 0.20);
+            let hover = oklab::mix(panel, LT_ACCENT, 0.06);
+            ThemePalette {
+                dark: false,
+                paper,
+                panel,
+                well: LT_WELL,
+                hover,
+                rule: LT_RULE,
+                rule_strong: LT_RULE_STRONG,
+                ink: LT_INK,
+                ink_2: LT_INK_2,
+                accent: LT_ACCENT,
+                accent_soft: Color32::from_rgba_unmultiplied(212, 110, 26, 36),
+                accent_ink: Color32::WHITE,
+                cool: LT_COOL,
+                radius_widget: 5,
+                radius_window: 7,
+            }
+        }
     }
 }
 
@@ -303,16 +394,16 @@ pub fn accent_button(text: &str) -> egui::Button<'_> {
             .color(HL_ACCENT)
             .strong(),
     )
-    .fill(HL_ACCENT_SOFT)
+    .fill(oklab::mix(HL_WELL, HL_ACCENT, 0.16))
     .stroke(Stroke::new(1.1_f32, HL_ACCENT))
-    .corner_radius(CornerRadius::same(4))
+    .corner_radius(CornerRadius::same(5))
 }
 
 pub fn ruled_button(text: &str, dark: bool) -> egui::Button<'_> {
     egui::Button::new(egui::RichText::new(text).color(text_primary(dark)))
         .fill(if dark { HL_WELL } else { LT_WELL })
         .stroke(Stroke::new(1.0_f32, if dark { HL_RULE } else { LT_RULE }))
-        .corner_radius(CornerRadius::same(4))
+        .corner_radius(CornerRadius::same(5))
 }
 
 pub fn discord_button(text: &str) -> egui::Button<'_> {
@@ -323,16 +414,16 @@ pub fn discord_button(text: &str) -> egui::Button<'_> {
     )
     .fill(HL_DISCORD)
     .stroke(Stroke::new(1.0_f32, Color32::from_rgb(114, 125, 248)))
-    .corner_radius(CornerRadius::same(4))
+    .corner_radius(CornerRadius::same(5))
 }
 
 pub fn segment_button(text: &str, active: bool, dark: bool) -> egui::Button<'_> {
     let _in_slite = IN_SLITE_BAR.with(|c| c.get());
     let (fill, fg, stroke) = if active {
         if dark {
-            (HL_WELL, HL_ACCENT, Stroke::new(1.2_f32, HL_ACCENT))
+            (oklab::mix(HL_WELL, HL_ACCENT, 0.14), HL_ACCENT, Stroke::new(1.2_f32, HL_ACCENT))
         } else {
-            (Color32::from_rgb(255, 246, 236), LT_ACCENT, Stroke::new(1.2_f32, LT_ACCENT))
+            (oklab::mix(LT_WELL, LT_ACCENT, 0.10), LT_ACCENT, Stroke::new(1.2_f32, LT_ACCENT))
         }
     } else if dark {
         (HL_WELL, HL_INK, Stroke::new(1.0_f32, HL_RULE))
@@ -342,7 +433,7 @@ pub fn segment_button(text: &str, active: bool, dark: bool) -> egui::Button<'_> 
     egui::Button::new(egui::RichText::new(text).size(12.0).color(fg))
         .fill(fill)
         .stroke(stroke)
-        .corner_radius(CornerRadius::same(4))
+        .corner_radius(CornerRadius::same(5))
 }
 
 pub fn nav_tool_button(
@@ -640,4 +731,18 @@ pub fn hamburger_menu_icon_button(ui: &mut egui::Ui, dark: bool, open: bool, too
 pub fn safe_side_panel_max_width(ctx: &egui::Context, min_w: f32, max_frac: f32, abs_max: f32) -> f32 {
     let screen_w = ctx.screen_rect().width().max(1024.0);
     (screen_w * max_frac).clamp(min_w, abs_max)
+}
+
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn oklab_mix_and_legible_ink_behave_perceptually() {
+        assert_eq!(oklab_mix(Color32::BLACK, Color32::WHITE, 0.0), Color32::BLACK);
+        assert_eq!(oklab_mix(Color32::BLACK, Color32::WHITE, 1.0), Color32::WHITE);
+        assert_eq!(legible_ink_on(Color32::from_rgb(245, 245, 245)), Color32::from_rgb(20, 24, 30));
+        assert_eq!(legible_ink_on(Color32::from_rgb(20, 22, 26)), Color32::from_rgb(244, 247, 252));
+    }
 }

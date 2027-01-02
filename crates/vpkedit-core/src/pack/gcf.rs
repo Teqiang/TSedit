@@ -41,6 +41,28 @@ impl GcfPack {
         self.app_id
     }
 
+    pub fn app_version(&self) -> u32 {
+        self.app_version
+    }
+
+    pub fn block_size(&self) -> u32 {
+        self.block_size
+    }
+
+    pub fn fragmented_block_count(&self) -> usize {
+        self.frag_map
+            .iter()
+            .filter(|&&next_blk| (next_blk as usize) < self.frag_map.len())
+            .count()
+    }
+
+    pub fn encrypted_entry_count(&self) -> usize {
+        self.block_entries
+            .iter()
+            .filter(|b| (b.entry_flags & 0x0001) != 0)
+            .count()
+    }
+
     pub fn open(path: &Path, decryption_key: Option<&[u8]>) -> Result<Self> {
         let mut f = File::open(path)?;
         let _header_version = f.read_u32::<LittleEndian>()?;

@@ -1,6 +1,6 @@
 @echo off
 setlocal
-echo Building TSedit v0.6 (BETA) Release Binaries (Windows x64 & x32)...
+echo Building TSedit v0.7 Release Binaries (Windows x64 ^& x32)...
 
 set "VCVARS="
 for %%P in (

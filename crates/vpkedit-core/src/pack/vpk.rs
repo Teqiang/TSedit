@@ -23,6 +23,8 @@ pub struct VpkPack {
     is_fpx: bool,
     version: u32,
     chunk_size: u32,
+    single_file_default: bool,
+    unsaved_neutral: bool,
     tree_size: u32,
     header_size: u64,
     file_data_section_size: u32,
@@ -34,6 +36,35 @@ pub struct VpkPack {
 }
 
 impl VpkPack {
+    pub fn new_neutral(
+        path: PathBuf,
+        version: u32,
+        chunk_size: u32,
+        is_fpx: bool,
+        single_file_default: bool,
+    ) -> Self {
+        Self {
+            path,
+            is_fpx,
+            version: if is_fpx { 10 } else { version.min(2) },
+            chunk_size: if chunk_size == 0 {
+                VPK_DEFAULT_CHUNK_SIZE
+            } else {
+                chunk_size
+            },
+            single_file_default,
+            unsaved_neutral: true,
+            tree_size: 0,
+            header_size: 0,
+            file_data_section_size: 0,
+            archive_md5_section_size: 0,
+            other_md5_section_size: 0,
+            signature_section_size: 0,
+            entries: BTreeMap::new(),
+            private_key_path: None,
+        }
+    }
+
     pub fn create(path: &Path, version: u32, chunk_size: u32, is_fpx: bool) -> Result<Self> {
         let mut pack = Self {
             path: path.to_path_buf(),
@@ -44,6 +75,8 @@ impl VpkPack {
             } else {
                 chunk_size
             },
+            single_file_default: false,
+            unsaved_neutral: false,
             tree_size: 0,
             header_size: 0,
             file_data_section_size: 0,
@@ -156,6 +189,8 @@ impl VpkPack {
             is_fpx,
             version,
             chunk_size: VPK_DEFAULT_CHUNK_SIZE,
+            single_file_default: false,
+            unsaved_neutral: false,
             tree_size: if tree_size == 0 { actual_tree_size } else { tree_size },
             header_size,
             file_data_section_size: file_data_sz,
@@ -254,6 +289,14 @@ impl PackFileBackend for VpkPack {
 
     fn vpk_version(&self) -> Option<u32> {
         Some(self.version)
+    }
+
+    fn is_unsaved_neutral(&self) -> bool {
+        self.unsaved_neutral
+    }
+
+    fn set_single_file_default(&mut self, single: bool) {
+        self.single_file_default = single;
     }
 
     fn set_vpk_version(&mut self, version: u32) -> Result<()> {
@@ -419,7 +462,7 @@ impl PackFileBackend for VpkPack {
             let preload = data[..preload_len].to_vec();
             let rest = &data[preload_len..];
 
-            let (archive_index, offset) = if opts.vpk_save_to_directory || rest.is_empty() {
+            let (archive_index, offset) = if opts.vpk_save_to_directory || self.single_file_default || rest.is_empty() {
                 let off = dir_data.len() as u32;
                 dir_data.extend_from_slice(rest);
                 (VPK_DIR_INDEX, off)
@@ -617,9 +660,170 @@ impl PackFileBackend for VpkPack {
         self.file_data_section_size = file_data_section_size;
         self.archive_md5_section_size = archive_md5_section_size;
         self.other_md5_section_size = other_md5_section_size;
+        self.unsaved_neutral = false;
         self.entries = new_entries;
         Ok(())
     }
+}
+
+#[derive(Debug, Clone)]
+pub struct VpkMergeReport {
+    pub output_path: PathBuf,
+    pub total_source_vpks: usize,
+    pub total_written_entries: usize,
+    pub overwritten_by_larger_count: usize,
+    pub equal_size_copy_count: usize,
+    pub copied_renames: Vec<(String, String)>,
+}
+
+fn with_copy_suffix(rel_path: &str, copy_idx: usize) -> String {
+    let suffix = if copy_idx <= 1 {
+        "_copy".to_string()
+    } else {
+        format!("_copy_{copy_idx}")
+    };
+    let (dir, fname) = match rel_path.rsplit_once('/') {
+        Some((d, f)) => (Some(d), f),
+        None => (None, rel_path),
+    };
+    let new_fname = match fname.rsplit_once('.') {
+        Some((stem, ext)) if !stem.is_empty() => format!("{stem}{suffix}.{ext}"),
+        _ => format!("{fname}{suffix}"),
+    };
+    match dir {
+        Some(d) => format!("{d}/{new_fname}"),
+        None => new_fname,
+    }
+}
+
+/// Merges multiple VPK files into `output_dir_vpk` (e.g. `pak01_dir.vpk`).
+/// Collision resolution:
+/// - Different sizes: only the largest entry wins and overwrites smaller entries.
+/// - Identical sizes: the primary entry (earlier alphabetically by source VPK name) keeps
+///   its path, and lower alphabetical duplicates are written alongside with `_copy` before extension.
+pub fn merge_vpk_files(sources: &[PathBuf], output_dir_vpk: &Path) -> Result<VpkMergeReport> {
+    use std::collections::HashSet;
+    if sources.is_empty() {
+        return Err(VpkError::InvalidFormat("No VPK files provided to merge".into()));
+    }
+
+    let mut opened: Vec<(String, VpkPack)> = Vec::with_capacity(sources.len());
+    for src in sources {
+        let pack = VpkPack::open(src, false)?;
+        let src_name = src
+            .file_name()
+            .and_then(|s| s.to_str())
+            .unwrap_or("archive.vpk")
+            .to_string();
+        opened.push((src_name, pack));
+    }
+
+    #[derive(Clone)]
+    struct Candidate {
+        src_idx: usize,
+        src_name: String,
+        rel_path: String,
+        length: u64,
+        options: EntryOptions,
+    }
+
+    let mut grouped: BTreeMap<String, Vec<Candidate>> = BTreeMap::new();
+    for (src_idx, (src_name, pack)) in opened.iter().enumerate() {
+        for (rel_path, entry) in pack.entries() {
+            let norm = rel_path.to_ascii_lowercase();
+            grouped.entry(norm).or_default().push(Candidate {
+                src_idx,
+                src_name: src_name.clone(),
+                rel_path: rel_path.clone(),
+                length: entry.length,
+                options: EntryOptions {
+                    vpk_save_to_directory: false,
+                    ..entry.options.clone()
+                },
+            });
+        }
+    }
+
+    let mut final_writes: Vec<(usize, String, String, EntryOptions)> = Vec::new();
+    let mut occupied: HashSet<String> = HashSet::new();
+    let mut overwritten_by_larger_count = 0usize;
+    let mut equal_size_copy_count = 0usize;
+    let mut copied_renames = Vec::new();
+
+    // Reserve primary winners first so generated `_copy` paths never clobber another group's primary path
+    let mut pending_dups: Vec<Candidate> = Vec::new();
+    for (_norm, candidates) in grouped {
+        let total = candidates.len();
+        let max_len = candidates.iter().map(|c| c.length).max().unwrap_or(0);
+        let mut winners: Vec<Candidate> = candidates
+            .into_iter()
+            .filter(|c| c.length == max_len)
+            .collect();
+        if total > winners.len() {
+            overwritten_by_larger_count += total - winners.len();
+        }
+        winners.sort_by(|a, b| {
+            a.src_name
+                .to_ascii_lowercase()
+                .cmp(&b.src_name.to_ascii_lowercase())
+                .then_with(|| a.src_idx.cmp(&b.src_idx))
+        });
+        if let Some(first) = winners.first() {
+            occupied.insert(first.rel_path.to_ascii_lowercase());
+            final_writes.push((
+                first.src_idx,
+                first.rel_path.clone(),
+                first.rel_path.clone(),
+                first.options.clone(),
+            ));
+            for dup in winners.into_iter().skip(1) {
+                pending_dups.push(dup);
+            }
+        }
+    }
+
+    for dup in pending_dups {
+        let mut idx = 1usize;
+        let mut candidate_out = with_copy_suffix(&dup.rel_path, idx);
+        while !occupied.insert(candidate_out.to_ascii_lowercase()) {
+            idx += 1;
+            candidate_out = with_copy_suffix(&dup.rel_path, idx);
+        }
+        equal_size_copy_count += 1;
+        copied_renames.push((dup.rel_path.clone(), candidate_out.clone()));
+        final_writes.push((dup.src_idx, dup.rel_path, candidate_out, dup.options));
+    }
+
+    let mut out_vpk = VpkPack::create(output_dir_vpk, 2, VPK_DEFAULT_CHUNK_SIZE, false)?;
+    for (src_idx, src_rel, dst_rel, opts) in &final_writes {
+        let bytes = opened[*src_idx].1.read_entry(src_rel)?;
+        let clean = clean_entry_path(dst_rel, false);
+        let mut entry = super::Entry::new();
+        entry.length = bytes.len() as u64;
+        entry.crc32 = crc32fast::hash(&bytes);
+        entry.unbaked = true;
+        entry.unbaked_data = Some(bytes);
+        entry.options = opts.clone();
+        out_vpk.entries_mut().insert(clean, entry);
+    }
+
+    out_vpk.bake(
+        None,
+        &BakeOptions {
+            vpk_generate_md5_entries: true,
+            ..Default::default()
+        },
+        &mut |_, _, _| {},
+    )?;
+
+    Ok(VpkMergeReport {
+        output_path: output_dir_vpk.to_path_buf(),
+        total_source_vpks: sources.len(),
+        total_written_entries: final_writes.len(),
+        overwritten_by_larger_count,
+        equal_size_copy_count,
+        copied_renames,
+    })
 }
 
 pub fn generate_keypair_files(base_path: &Path) -> Result<(PathBuf, PathBuf)> {

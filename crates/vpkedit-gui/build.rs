@@ -16,7 +16,7 @@ fn main() {
         println!("cargo:rerun-if-changed={}", manifest_xml.display());
         println!("cargo:rerun-if-changed={}", win7_c.display());
 
-        if win7_c.exists() {
+        if win7_c.exists() && std::env::var("CARGO_CFG_TARGET_ENV").as_deref() == Ok("msvc") {
             let out_dir = std::env::var("OUT_DIR").unwrap();
             let obj_path = Path::new(&out_dir).join("win7_compat.obj");
             let mut build = cc::Build::new();

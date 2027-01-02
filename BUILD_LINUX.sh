@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-echo "Building TSedit v0.6 (BETA) for Linux (x86_64)..."
+echo "Building TSedit v0.7 for Linux (x86_64)..."
 cargo build --release -p vpkedit-core -p vpkedit-cli -p vpkedit-gui
 cargo build --release -p tsedit-installer
 

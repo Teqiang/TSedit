@@ -2,7 +2,7 @@
 
 use std::sync::mpsc::{self, Receiver};
 
-pub const CURRENT_VERSION_STR: &str = "0.6.0-beta";
+pub const CURRENT_VERSION_STR: &str = "0.7.0";
 pub const GITHUB_RELEASES_API: &str = "https://api.github.com/repos/Teqiang/TSedit/releases/latest";
 pub const GITHUB_RELEASES_PAGE: &str = "https://github.com/Teqiang/TSedit/releases";
 
@@ -159,7 +159,7 @@ fn check_github_latest() -> UpdateCheckState {
             "-H",
             "Accept: application/vnd.github+json",
             "-A",
-            "TSedit-Updater/0.6",
+            "TSedit-Updater/0.7",
             GITHUB_RELEASES_API,
         ])
         .output();
@@ -174,7 +174,7 @@ fn check_github_latest() -> UpdateCheckState {
             "-T",
             "8",
             "--header=Accept: application/vnd.github+json",
-            "--user-agent=TSedit-Updater/0.6",
+            "--user-agent=TSedit-Updater/0.7",
             GITHUB_RELEASES_API,
         ])
         .output();
@@ -229,7 +229,7 @@ fn fetch_https_wininet(url: &str) -> Result<String, String> {
     }
 
     let to_wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain(std::iter::once(0)).collect() };
-    let agent = to_wide("TSedit-Updater/0.6");
+    let agent = to_wide("TSedit-Updater/0.7");
     let target = to_wide(url);
     let headers = to_wide("Accept: application/vnd.github+json\r\n");
 
@@ -283,20 +283,21 @@ mod tests {
 
     #[test]
     fn semver_comparison_and_github_json_parse_work() {
+        assert!(is_newer_version("0.7.0", "v0.8.0"));
         assert!(is_newer_version("0.6.0-beta", "v0.7.0"));
         assert!(is_newer_version("0.6.0-beta", "v0.6.0"));
-        assert!(!is_newer_version("0.6.0-beta", "v0.6.0-beta"));
+        assert!(!is_newer_version("0.7.0", "v0.7.0"));
         assert!(!is_newer_version("0.6.0-beta", "v0.5.0"));
 
         let sample = r#"{
-          "tag_name": "v0.7.0",
-          "html_url": "https://github.com/Teqiang/TSedit/releases/tag/v0.7.0",
+          "tag_name": "v0.8.0",
+          "html_url": "https://github.com/Teqiang/TSedit/releases/tag/v0.8.0",
           "body": "Mejoras en VTF y 3D"
         }"#;
         match evaluate_release_json(sample) {
             UpdateCheckState::UpdateAvailable { latest_tag, html_url, notes } => {
-                assert_eq!(latest_tag, "v0.7.0");
-                assert!(html_url.ends_with("v0.7.0"));
+                assert_eq!(latest_tag, "v0.8.0");
+                assert!(html_url.ends_with("v0.8.0"));
                 assert!(notes.contains("VTF"));
             }
             other => panic!("expected UpdateAvailable, got {other:?}"),
