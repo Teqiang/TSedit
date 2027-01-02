@@ -4,16 +4,38 @@
 
 # TSedit v0.7 — Advanced VPK File Explorer
 
-**Native high-performance Source Engine archive explorer, 3D model studio, texture editor, and VGUI toolkit built with Rust, C++17, and WebGPU/WGSL.**
+**An advanced VPK file explorer and asset inspector built primarily in Rust to simplify modding for Source Engine games.**
 
 [![Platform](https://img.shields.io/badge/Platform-Windows%207%20%7C%2010%20%7C%2011%20(x32%20%26%20x64)%20%7C%20Linux%20(X11%2FWayland)-blue?style=for-the-badge)](#downloads)
 [![Stack](https://img.shields.io/badge/Core-Rust%20%2B%20C%2B%2B17%20%2B%20WGSL-orange?style=for-the-badge)](#architecture)
 [![GitHub Release](https://img.shields.io/github/v/release/Teqiang/TSedit?include_prereleases&style=for-the-badge&color=success)](https://github.com/Teqiang/TSedit/releases)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=for-the-badge)](LICENSE)
 
-[Downloads](https://github.com/Teqiang/TSedit/releases) • [What's New](#whats-new-in-tsedit-v07) • [AddonInfo Format](#extended-addoninfotxt--addonvideogif-system) • [Discord](https://discord.com/invite/vTC7KCt3BD) • [Ko-fi](https://ko-fi.com/teqiang) • [PayPal](https://paypal.me/TeqiangTest)
+[Downloads](https://github.com/Teqiang/TSedit/releases) • [About & Warning](#about-tsedit) • [What's New](#whats-new-in-tsedit-v07) • [AddonInfo Format](#extended-addoninfotxt--addonvideogif-system) • [Discord](https://discord.com/invite/vTC7KCt3BD) • [Ko-fi](https://ko-fi.com/teqiang) • [PayPal](https://paypal.me/TeqiangTest)
 
 </div>
+
+---
+
+## About TSedit
+
+**TSedit** is an **Advanced VPK File Explorer** created with one main goal: making **Source Engine** modding faster, smoother, and more accessible.
+
+### Why TSedit Was Created
+This project started from **VPKEdit**, aiming to overcome persistent limitations found in the original workflow — such as crashes when opening VPK files, instability when saving archives, issues inspecting 3D models, lack of multi-format asset inspection, and general optimization bottlenecks. Rather than patching around those limits, TSedit evolved the concept into an advanced, forward-looking codebase written primarily in **Rust**.
+
+### Design Philosophy & Companion Tools
+TSedit does **not** aim to replace full production suites with overly complex editing pipelines. Its purpose is to be a powerful, deep, and comfortable **VPK viewer and explorer**, paired with **basic, quick-access editors** intended for small adjustments or emergency fixes inside an archive.
+
+For full asset creation and heavy editing, dedicated external tools such as **Blender**, **Audacity**, **VLC**, etc. are still needed.
+
+### Open Source (MIT License)
+The project is released under the **MIT License** ([LICENSE](LICENSE)). You are free to use, study, modify, and redistribute the source code — as well as any icons, images, or files included in the project — chosen deliberately to keep usage and derivatives free from licensing restrictions.
+
+> [!WARNING]
+> **Beta Development Notice — Read Before Editing Archives**
+> TSedit is currently in a **beta stage of development** and is actively updated to fix bugs and introduce improvements.
+> It is primarily recommended as a **viewer and explorer**. Please exercise caution when using the built-in editors: they are designed for small tweaks and emergency edits only. The creator is **not responsible** for data loss, issues when saving VPKs, or corrupted VPK archives created with editing tools — always keep backups of important files.
 
 ---
 
@@ -217,10 +239,11 @@ Compiled binaries are output to `target/<target>/release/` (or `target/release/`
 
 ---
 
-## Licensing & Clean-Room Credits
+## Licensing & References
 
 TSedit is released under the **MIT License** ([LICENSE](LICENSE)). All Rust, C++17, and WGSL modules are clean-room implementations written from binary format specifications, with MIT third-party notices preserved in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
 
-Special thanks to the Source Engine modding community projects whose format documentation and workflows inspired TSedit:
-- **[VPKEdit](https://github.com/craftablescience/VPKEdit)** (*craftablescience*, MIT License) — Core VPK architecture reference and inspiration for TSedit
+Special thanks to the Source Engine modding community projects whose formats, tooling, and code were studied as **reference** for TSedit's specifications and workflows:
+- **[VPKEdit](https://github.com/craftablescience/VPKEdit)** (*craftablescience*, MIT License) — Original VPK architecture reference and starting inspiration for TSedit
+- **Crowbar**, **VTF / VTFLib**, **StudioMDL**, and **Hammer++** — Source MDL/QC/SMD decompilation, VTF texture flags, compilation, and BSP format references
 - **Source Particle Editor** (*nbc66*, MIT), **Soundcraft** (MIT), **SourceIO** (*REDxEYE*, MIT), **Photocraft**, **VIDE**, and **BSPSource** (*ata4*) — Format specifications & workflow references

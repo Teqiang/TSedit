@@ -4,7 +4,14 @@ use std::fs::{File, OpenOptions};
 use std::io::{Read, Write};
 use std::sync::mpsc::{self, Receiver, Sender};
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+#[cfg(windows)]
+use std::time::Instant;
+
+#[cfg(windows)]
+type PlatformPipe = File;
+#[cfg(not(windows))]
+type PlatformPipe = IpcStream;
 
 pub const DEFAULT_DISCORD_APP_ID: &str = "1586968710504255623";
 const LEGACY_PLACEHOLDER_APP_ID: &str = "1324501928374650912";
@@ -390,7 +397,7 @@ fn worker_loop(
         .map(|d| d.as_secs())
         .unwrap_or(0);
     let pid = std::process::id();
-    let mut pipe: Option<(File, String)> = None;
+    let mut pipe: Option<(PlatformPipe, String)> = None;
     let mut connected_client_id = String::new();
     let mut dirty = true;
     let mut was_publishing_activity = false;
