@@ -11,7 +11,7 @@
 [![GitHub Release](https://img.shields.io/github/v/release/Teqiang/TSedit?include_prereleases&style=for-the-badge&color=success)](https://github.com/Teqiang/TSedit/releases)
 [![License](https://img.shields.io/badge/License-MIT-lightgrey?style=for-the-badge)](LICENSE)
 
-[Downloads](https://github.com/Teqiang/TSedit/releases) • [About & Warning](#about-tsedit) • [What's New](#whats-new-in-tsedit-v07) • [AddonInfo Format](#extended-addoninfotxt--addonvideogif-system) • [Discord](https://discord.com/invite/vTC7KCt3BD) • [Ko-fi](https://ko-fi.com/teqiang) • [PayPal](https://paypal.me/TeqiangTest)
+[Downloads](https://github.com/Teqiang/TSedit/releases) • [About](#about-tsedit) • [Features](#features) • [AddonInfo Format](#extended-addoninfotxt--addonvideogif-system) • [Discord](https://discord.com/invite/vTC7KCt3BD) • [Ko-fi](https://ko-fi.com/teqiang) • [PayPal](https://paypal.me/TeqiangTest)
 
 </div>
 
@@ -19,59 +19,35 @@
 
 ## About TSedit
 
-**TSedit** is an **Advanced VPK File Explorer** created with one main goal: making **Source Engine** modding faster, smoother, and more accessible.
+**TSedit** is an **Advanced VPK File Explorer** built to make modding **Source Engine** games easier.
 
-### Why TSedit Was Created
-This project started from **VPKEdit**, aiming to overcome persistent limitations found in the original workflow — such as crashes when opening VPK files, instability when saving archives, issues inspecting 3D models, lack of multi-format asset inspection, and general optimization bottlenecks. Rather than patching around those limits, TSedit evolved the concept into an advanced, forward-looking codebase written primarily in **Rust**.
+The idea started from **[VPKEdit](https://github.com/craftablescience/VPKEdit)**, which still has issues when inspecting 3D models, crashes when opening VPK files, performance bottlenecks, and no multi-file inspection system. Because of that, TSedit took that base forward and rebuilt it into a more advanced codebase written primarily in **Rust**.
 
-### Design Philosophy & Companion Tools
-TSedit does **not** aim to replace full production suites with overly complex editing pipelines. Its purpose is to be a powerful, deep, and comfortable **VPK viewer and explorer**, paired with **basic, quick-access editors** intended for small adjustments or emergency fixes inside an archive.
+TSedit is not meant to replace complex production software — its goal is to be an advanced, thorough VPK viewer and explorer with a comfortable interface and basic editors for small adjustments or quick emergency changes. Dedicated tools like **Blender**, **Audacity**, **VLC**, etc. are still needed for full content creation.
 
-For full asset creation and heavy editing, dedicated external tools such as **Blender**, **Audacity**, **VLC**, etc. are still needed.
-
-### Open Source (MIT License)
-The project is released under the **MIT License** ([LICENSE](LICENSE)). You are free to use, study, modify, and redistribute the source code — as well as any icons, images, or files included in the project — chosen deliberately to keep usage and derivatives free from licensing restrictions.
+The project is licensed under the **MIT License** ([LICENSE](LICENSE)): you can freely use the code as well as any image, icon, or file inside the program, chosen specifically to avoid licensing problems. TSedit is updated regularly to fix bugs and add improvements.
 
 > [!WARNING]
-> **Beta Development Notice — Read Before Editing Archives**
-> TSedit is currently in a **beta stage of development** and is actively updated to fix bugs and introduce improvements.
-> It is primarily recommended as a **viewer and explorer**. Please exercise caution when using the built-in editors: they are designed for small tweaks and emergency edits only. The creator is **not responsible** for data loss, issues when saving VPKs, or corrupted VPK archives created with editing tools — always keep backups of important files.
+> **Beta Notice**
+> TSedit is still in beta. It is recommended primarily for viewing and inspecting files. Please be careful when using the **quick-editing tools**, as they are still being tested and are meant for small edits or emergency fixes.
 
 ---
 
-## What's New in TSedit v0.7
+## Features
 
-- **Native Source MDL Decompiler:** Right-click any `.mdl` -> *Extract...* to either extract raw binaries directly or decompile all detected roots (`.qc`, reference & LOD `.smd`s, `_physics.smd`, `_anims/*.smd`, `.vta`, `.vrd`).
-- **Advanced Image Studio & Properties:** Dedicated Rust viewer for `.png`, `.jpg`, `.gif`, `.raw`, `.dng`, `.tiff`, `.hdr`, `.exr`, `.svg`, `.webp`, `.qoi` with zoom loupe, live pixel probe, RGB histogram, dominant color palette, EXIF/PNG metadata inspection, frame playback, and preserved **Convert to VTF** workflow.
-- **Perfected Rust VTF Engine (7.0–7.6):** Supports VTF 7.6 AXC (Deflate/Zstd), BC7/BC6H/BC4/BC5/ATI1N/ATI2N/float formats, Sinc/Bessel/Hanning/Hamming/Blackman/NICE filters, DuDv kernel, normal mip renormalization, Distance Field Alpha (SDF), and SphereMap 7th face.
-- **Explorer Media Filters, `VideoPreview`, Neutral `pak01_000.vpk` & Merge VPK (`pak01_dir.vpk`):** Filter assets quickly inside the Explorer menu by format (`VIDEO`, `IMAGEN`, `AUDIO`, etc.), inspect/play videos, create instant 0 MB single-file `pak01_000.vpk` (v2) archives, merge multiple VPKs with size-priority + `_copy` tie handling, multi-select (`Ctrl+Click`) drag & extract to folder, configurable Rust archive extraction & checksum validation, and perceptual OKLab surfaces across **Windows & Linux**.
-
-- **Native 32-bit (x32) & 64-bit (x64) PC Support:** Added full Windows 32-bit (`x32`) builds alongside 64-bit (`x64`) with `/LARGEADDRESSAWARE` (up to 4 GB virtual address space on 64-bit hosts / 3 GB on 32-bit Windows), 32-bit Steam/Source game auto-discovery (`Program Files\Steam`), 32-bit `wgpu` compatibility, and static Windows 7 MASM IAT shims (`assets/win7_compat_x86.asm`). Both **32-bit (x32)** and **64-bit (x64)** portable EXEs and installers run on **Windows 7 (SP1), Windows 10, and Windows 11** with zero external runtime DLLs.
-- **Studio Charcoal UI Redesign & Custom Format Icons:** Matte dark studio theme (`#1D1F21` / `#26292C` / `#3A3E42` with crisp `#E0853A` accent highlights), custom Hammer++ icon for `.bsp` maps, custom particle icon for `.pcf` files, and clean image viewing without VTF prompts on `.png`/`.jpg`/`.gif` assets.
-- **Interactive `.pcf` Particle Viewer & Editor:** Built-in Source Particle Editor studio featuring left-side effect hierarchy, real-time 3D sprite simulation (transport controls, speed, loop, circle/floor, control point manipulation), and a right-side inspector with Undo/Redo, Live Property Search, Initializers/Operators/Emitters/Renderers/Forces/Constraints/Children CRUD, and binary `.pcf` serialization.
-- **Upgraded Audio Visualizer & Properties Inspector:** Per-channel Peak + RMS waveform with Source RIFF `cue` markers, live dBFS Peak/RMS/Hold meters, playback speed/loop controls, and a dedicated right-side Audio Properties panel (codec, WAV bit depth, sample rate, dynamics, crest factor, and `LIST/INFO`/`smpl` tags).
-- **3D Studio Lighting, Shadows, Dark Room & Right-Side Materials:** Unified single-caster ground shadow with light-wash attenuation (no duplicate multi-light shadows), pitch-black **Dark Room** backdrop (`Cuarto Oscuro`) where only configured lights illuminate the model, refined eyeball gaze convergence/UV handling, and a right-side Materials panel with live `.vtf` texture thumbnails (or missing `?` glyph fallback).
-
-**TSedit** is built as a next-generation, all-in-one modding successor to **[VPKEdit](https://github.com/craftablescience/VPKEdit)** (originally created by **craftablescience**). Using architectural foundations and format references from VPKEdit's source code alongside open-source Source Engine tooling, TSedit expands far beyond standard archive browsing into a unified native studio:
-
-- **Built to Succeed VPKEdit in One Portable App:** Combines fast multi-tab VPK packing/editing with an integrated 3D model & animation studio, a non-destructive layered texture editor, a VGUI `.res` interface editor, BSP/DMX/PCF/PE/DLL inspectors, and native audio playback — all in a single executable with zero external runtime dependencies.
-- **Hybrid C++17 + Rust + WGSL Engine:** Performance-critical codecs, image DSP filters, StudioMDL bone skinning/animation decompression, XPBD ragdoll physics, ICE encryption, and geometry cavity analysis run in native C++17 (`native/tsedit_cpp`), paired with Rust (`vpkedit-core` / `vpkedit-gui`) and WebGPU/WGSL shaders.
-- **Blender-Workbench 3D Viewport:** Inspect models with *Original*, *Saturated (Lit & Unlit)*, *Wireframe*, *Clay/MatCap* presets (*Blender Clay*, *Red Sculpt Wax*, *Pearl Ceramic*, *Studio Metal*, *Blender 4-Light Rig*), *Cavity*, *Wireframe Overlay*, *X-Ray*, and *Silhouette Outline*.
-- **Rich VPK Addon Showcase & Extended `addoninfo.txt`:** Supports animated `addonvideo.gif` banners, custom tab titles, clickable author profiles, multiple collaborator credits with links, and full `addonContent_*` tag detection.
-- **VTF Configuration & Layered Texture Editor:** Dedicated **Configuration** and **Editor** panels featuring mipmap/flag inspection, multi-kernel normal-map generation, PNG/JPG/GIF-to-VTF conversion, brushes, system fonts, and non-destructive Photoshop-style layers/filters.
-
----
-
-## Key Features
-
-- **Native Speed & Cross-Platform Reach:** Single portable executable (`~20 MB`, zero `.NET` or Visual C++ Redistributable required) engineered for **Windows 7 (SP1), Windows 10, Windows 11 (32-bit x32 & 64-bit x64)** and **Linux (X11 / Wayland)**.
-- **Advanced VPK Explorer:** Reorderable multi-tabs, instant search and format filtering (`3D`, `VTF`, `TEXT`, `RES`, `DLL`, etc.), multi-select drag-and-drop folder organization, full pack creation/editing, and Steam game Workshop shortcuts.
-- **3D Studio & Source Character Tools (`MDL` / `VVD` / `VTX` / GoldSrc `v10`):**
+- **Advanced VPK Explorer:** Reorderable multi-tabs, instant search, multi-select format filtering (`VIDEO`, `IMAGE`, `AUDIO`, `VTF`, `3D`, `BSP`, `TEXT`, `RES`, `DLL`, etc.), file sizes on folders and internal files, `Ctrl + Left Click` / `Shift + Click` multi-selection with drag-and-drop move and multi-extract, instant 0 B neutral `pak01_000.vpk` (v2) creation, multi-VPK merging into `pak01_dir.vpk` (size priority + `_copy` tie suffix), left-pane folder creation (`Create Folder...`, `Add Folder...`, `Add File...`) and `.vpk` delete confirmation, configurable Rust archive extraction (`overwrite`, `preserve hierarchy`, `CRC32 validation`, `VPK v2 MD5 table`), and Steam game Workshop shortcuts.
+- **Source `.mdl` Decompiler:** Right-click any `.mdl` -> *Extract...* to extract compiled binaries directly or decompile detected roots (`.qc`, reference & LOD `.smd`s, `_physics.smd`, `_anims/*.smd`, `.vta`, `.vrd`).
+- **3D Studio & Character Tools (`MDL` / `VVD` / `VTX` / GoldSrc `v10`):**
+  - Blender-Workbench 3D viewport (*Original*, *Saturated (Lit & Unlit)*, *Wireframe*, *Clay/MatCap* presets, *Cavity*, *Wireframe Overlay*, *X-Ray*, *Silhouette Outline*), unified ground shadow, **Dark Room** mode, and right-side Materials panel with `.vtf` thumbnails.
   - Native Source animation playback with sequence filtering, pose parameters, events, bodygroup variants (`Skin` / presets), hitboxes, attachments, and `.phy` collision visualization.
-  - Built-in **Faceposer** expressions, automatic eye blink & camera gaze controls, WAV dialogue lip-sync, multi-light SFM studio lighting, and XPBD *Shake Model 3D* ragdoll & jigglebone physics testing.
-- **VGUI / `.res` UI Editor:** Interactive HUD preview across aspect ratios (`16:9`, `4:3`, etc.), element drag positioning/rotation, multi-language localization testing, and line-numbered synchronized `.res` source editing.
-- **Integrated Asset Viewers:** `.bsp` map viewer, syntax-highlighted text/KV1/Squirrel editor, binary hex/DMX/PCF/PE/DLL inspector, VCrypt/ICE decryptor, and audio player.
-- **Desktop Integration:** Configurable Discord Rich Presence (20+ UI languages including automatic System Language detection), Light Studio / Dark Console themes, and automatic GitHub release update checking.
+  - Built-in **Faceposer** expressions, eye blink & camera gaze controls, WAV dialogue lip-sync, multi-light studio lighting, and XPBD *Shake Model 3D* ragdoll & jigglebone physics testing.
+- **Rust VTF Engine (7.0–7.6) & Texture Editor:** Supports VTF 7.6 AXC (Deflate/Zstd), `BC7`, `BC6H`, `BC4`/`ATI1N`, `BC5`/`ATI2N`, float/HDR pixel formats, `Sinc` / `Bessel` / `Hanning` / `Hamming` / `Blackman` / `NICE` mip filters, normal-map generation + `DuDv` kernel, normal mip renormalization, Distance Field Alpha (`SDF`), SphereMap 7th face, plus layered editing (brushes, system fonts, filters, PNG/JPG/GIF-to-VTF conversion).
+- **Image Studio & Properties:** Dedicated Rust viewer for `.png`, `.jpg`, `.jpeg`, `.gif`, `.raw`, `.dng`, `.tiff`, `.hdr`, `.exr`, `.svg`, `.webp`, and `.qoi` assets with smooth cursor-centered zoom, live pixel probe, RGB histogram, dominant color palette, EXIF/chunk inspection, frame playback, and **Convert to VTF**.
+- **Interactive `.pcf` Particle Viewer & Editor:** Left-side effect hierarchy, real-time 3D sprite simulation (transport controls, speed, loop, circle/floor, control points), and inspector with Undo/Redo, property search, Initializers/Operators/Emitters/Renderers/Forces/Constraints/Children CRUD, and binary `.pcf` saving.
+- **Audio & Video Inspectors:** Per-channel Peak + RMS waveform with RIFF `cue` markers, live dBFS meters, playback speed/loop controls, Audio Properties panel (`codec`, bit depth, sample rate, crest factor, `LIST/INFO`/`smpl` tags), plus built-in `VideoPreview` inspector/player.
+- **VGUI / `.res` UI Editor & Asset Inspectors:** Interactive HUD preview across aspect ratios (`16:9`, `4:3`, etc.), element drag positioning/rotation, multi-language preview, `.bsp` map viewer, syntax-highlighted text/KV1/Squirrel editor, binary hex/DMX/PE/DLL inspector, and VCrypt/ICE decryptor.
+- **Rich VPK Addon Showcase:** Supports animated `addonvideo.gif` banners, custom tab titles, clickable author profiles, collaborator credits, and `addonContent_*` tags.
+- **Cross-Platform & Desktop Integration:** Single portable executable engineered for **Windows 7 (SP1), Windows 10, Windows 11 (x32 & x64)** and **Linux (X11 / Wayland)** (`~20 MB`, zero external runtime dependencies), Light Studio / Dark Console perceptual OKLab themes, 20+ UI languages, Discord Rich Presence, and automatic GitHub release update checking.
 
 ---
 

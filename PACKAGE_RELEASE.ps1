@@ -67,7 +67,7 @@ $NotesTemplate = @'
 
 Major update for **TSedit** — an advanced VPK file explorer and native Source Engine modding studio written in Rust, C++17, and WebGPU/WGSL for **Windows 7 / 10 / 11 (x64 & x32)** and **Linux (X11 / Wayland)**.
 
-### What's New in TSedit __VER__:
+### Features in TSedit __VER__:
 - **Native Source `.mdl` Decompiler:** Right-click any `.mdl` file and choose *Extract...* to extract compiled binaries directly or decompile detected roots (`.qc`, reference & LOD `.smd` meshes, `_physics.smd`, `_anims/*.smd`, `.vta`, and `.vrd`) directly from the archive. `.mdl` files feature a custom tool icon in Explorer.
 - **Image Studio & Properties Panel:** Dedicated Rust viewer for `.png`, `.jpg`, `.jpeg`, `.gif`, `.raw`, `.dng`, `.tiff`, `.hdr`, `.exr`, `.svg`, `.webp`, and `.qoi` assets with smooth cursor-centered zoom, live pixel probe, RGB histogram, dominant color palette, EXIF/chunk metadata inspection, frame playback controls, and integrated **Convert to VTF** workflow.
 - **Upgraded Rust VTF Engine (7.0–7.6):** Full support for VTF 7.6 auxiliary compression (Zstd / Deflate), `BC7`, `BC6H`, `BC4`/`ATI1N`, `BC5`/`ATI2N`, float/HDR pixel formats, `Sinc` / `Bessel` / `Hanning` / `Hamming` / `Blackman` / `NICE` mipmap filters, `DuDv` normal maps, normal mip renormalization, Distance Field Alpha (`SDF`), and 7th-face SphereMap generation.
